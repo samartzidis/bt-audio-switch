@@ -101,7 +101,7 @@ Before connecting mains, check the relay on its own: it should click on when aud
 
 ### Pairing an Echo Dot
 
-The Pico is discoverable as "Audio Switch xx:xx:xx:xx:xx:xx" while nothing is paired yet, and for 2 minutes after a single click of the button (LED double-blinking). In the Alexa app, open the Echo's device settings and choose Bluetooth Devices, then Pair A New Device. Pairing is "Just Works", with no PIN. The first device paired becomes the preferred one, which the Pico reconnects to by itself, so pair your main source first.
+The Pico is discoverable as "Audio Switch" while nothing is paired yet, and for 2 minutes after a single click of the button (LED double-blinking). In the Alexa app, open the Echo's device settings and choose Bluetooth Devices, then Pair A New Device. Pairing is "Just Works", with no PIN. The first device paired becomes the preferred one, which the Pico reconnects to by itself, so pair your main source first.
 
 Things to check on first use:
 

@@ -25,8 +25,8 @@ constexpr uint32_t BUTTON_LONG_PRESS_MS = 3000;
 constexpr uint32_t BUTTON_VERY_LONG_PRESS_MS = 10000;
 constexpr uint32_t PAIRING_WINDOW_MS = 2 * 60 * 1000;
 
-// Bluetooth name. BTstack replaces the trailing 00:00:00:00:00:00 with the board's address.
-#define BT_DEVICE_NAME "Audio Switch 00:00:00:00:00:00"
+// Bluetooth name. A trailing 00:00:00:00:00:00 would be replaced by BTstack with the board's address.
+#define BT_DEVICE_NAME "Audio Switch"
 
 // Preferred device: the first device ever paired (stored in flash, cleared by forgetting all pairings). While no
 // source is connected we try to connect to it this often. Not after a deliberate disconnect (from that device, or
