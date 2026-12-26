@@ -107,6 +107,8 @@ namespace bt
         constexpr uint32_t PREFERRED_TAG = ('A' << 24) | ('S' << 16) | ('P' << 8) | 'R';
         constexpr uint32_t RECONNECT_FIRST_DELAY_MS = 2000;   // First try after the stack is up
         constexpr uint32_t AVRCP_CONNECT_DELAY_MS = 1500;     // After we connected A2DP: AVRCP, unless the source did
+        constexpr uint32_t VOLUME_WAIT_MS = 2000;             // Streaming with AVRCP up this long without a volume: full scale
+        constexpr uint32_t VOLUME_WAIT_NO_AVRCP_MS = 10000;   // The same when the source doesn't connect AVRCP
 
         // We support all SBC configurations with bitpool 2-53
         uint8_t media_sbc_codec_capabilities[] = {
@@ -166,6 +168,10 @@ namespace bt
         a2dp_connection_t g_a2dp = { };
         uint16_t g_avrcp_cid = 0;
         uint8_t g_source_volume = DEFAULT_VOLUME; // As the source set it; applied unless FIXED_FULL_VOLUME
+        bd_addr_t g_volume_addr = { };            // The source g_source_volume belongs to
+        bool g_volume_decided = false;            // It set a volume, or check_source_volume() chose one
+        uint32_t g_stream_started_ms = 0;
+        uint32_t g_avrcp_connected_ms = 0;
         bool g_pairing_window = false;            // Discoverable until g_pairing_window_end_ms (button click)
         uint32_t g_pairing_window_end_ms = 0;
         bool g_discoverable = false;              // As last set by update_discoverable()
@@ -187,10 +193,13 @@ namespace bt
         const btstack_sbc_decoder_t* g_sbc_decoder = nullptr;
         btstack_sbc_decoder_bluedroid_t g_sbc_decoder_context;
 
-        // Ring buffer for SBC frames
-        uint8_t g_sbc_frame_storage[(OPTIMAL_FRAMES_MAX + ADDITIONAL_FRAMES) * MAX_SBC_FRAME_SIZE];
+        // Ring buffer for SBC frames, each stored after a byte with its size: a source can change the frame size
+        // while frames of the old size are still waiting
+        static_assert(MAX_SBC_FRAME_SIZE <= UINT8_MAX);
+        uint8_t g_sbc_frame_storage[(OPTIMAL_FRAMES_MAX + ADDITIONAL_FRAMES) * (1 + MAX_SBC_FRAME_SIZE)];
         btstack_ring_buffer_t g_sbc_frame_ring_buffer;
-        unsigned int g_sbc_frame_size = 0;
+        int g_sbc_frames_buffered = 0;
+        int g_sbc_frame_size = 0; // Of the latest packet
 
         // Overflow buffer for decoded audio not taken by the current playback request (resampling adds frames)
         uint8_t g_decoded_audio_storage[RESAMPLE_OUTPUT_FRAMES * BYTES_PER_FRAME];
@@ -383,6 +392,60 @@ namespace bt
         }
 
         ////////////////////////////////////////////////////////////////////////////////////////////
+        // Volume
+        //
+
+        void set_volume(uint8_t volume, bool notify_source)
+        {
+            volume = btstack_min(volume, 127);
+            g_source_volume = volume;
+            btstack_audio_sink_get_instance()->set_volume(FIXED_FULL_VOLUME ? 127 : volume);
+            if (notify_source && g_avrcp_cid != 0)
+                avrcp_target_volume_changed(g_avrcp_cid, volume);
+            push_event(event_type::volume, volume);
+        }
+
+        // A source connected (A2DP or AVRCP, whichever comes first): don't inherit another source's volume
+        void begin_source_volume(const uint8_t* addr)
+        {
+            if (bd_addr_cmp(addr, g_volume_addr) == 0)
+                return; // Its second profile, or the same source again: keep its volume
+            bd_addr_copy(g_volume_addr, addr);
+            g_volume_decided = false;
+            set_volume(DEFAULT_VOLUME, false);
+        }
+
+        // Some sources (Echo Dot) scale the audio themselves and never set our volume: play those at full scale.
+        // Sources that watch our volume do use it, so theirs is left alone.
+        void check_source_volume()
+        {
+            if (g_volume_decided || !g_a2dp.streaming)
+                return;
+            const uint32_t now = btstack_run_loop_get_time_ms();
+            const uint32_t streaming_ms = now - g_stream_started_ms;
+            if (g_avrcp_cid == 0)
+            {
+                if (streaming_ms < VOLUME_WAIT_NO_AVRCP_MS)
+                    return; // AVRCP can come seconds after the stream
+            }
+            else if (streaming_ms < VOLUME_WAIT_MS || now - g_avrcp_connected_ms < VOLUME_WAIT_MS)
+            {
+                return;
+            }
+
+            g_volume_decided = true;
+            const avrcp_connection_t* avrcp = g_avrcp_cid == 0 ? nullptr
+                : avrcp_get_connection_for_avrcp_cid_for_role(AVRCP_TARGET, g_avrcp_cid);
+            if (avrcp != nullptr && (avrcp->notifications_enabled & (1 << AVRCP_NOTIFICATION_EVENT_VOLUME_CHANGED)) != 0)
+            {
+                dbg_print("bt: source set no volume but watches ours, staying at %u/127\n", g_source_volume);
+                return;
+            }
+            dbg_print("bt: source doesn't set a volume, playing at full scale\n");
+            set_volume(127, true);
+        }
+
+        ////////////////////////////////////////////////////////////////////////////////////////////
         // Media processing: SBC frames in, PCM out through audio_out
         //
 
@@ -404,11 +467,14 @@ namespace bt
             // Then decode SBC frames; handle_pcm_data() writes them into the request
             g_request_buffer = buffer;
             g_request_frames = num_audio_frames;
-            while (g_request_frames > 0 && btstack_ring_buffer_bytes_available(&g_sbc_frame_ring_buffer) >= g_sbc_frame_size)
+            while (g_request_frames > 0 && g_sbc_frames_buffered > 0)
             {
+                uint8_t frame_size = 0;
                 uint8_t sbc_frame[MAX_SBC_FRAME_SIZE];
-                btstack_ring_buffer_read(&g_sbc_frame_ring_buffer, sbc_frame, g_sbc_frame_size, &bytes_read);
-                g_sbc_decoder->decode_signed_16(&g_sbc_decoder_context, 0, sbc_frame, g_sbc_frame_size);
+                btstack_ring_buffer_read(&g_sbc_frame_ring_buffer, &frame_size, 1, &bytes_read);
+                btstack_ring_buffer_read(&g_sbc_frame_ring_buffer, sbc_frame, frame_size, &bytes_read);
+                g_sbc_frames_buffered--;
+                g_sbc_decoder->decode_signed_16(&g_sbc_decoder_context, 0, sbc_frame, frame_size);
             }
         }
 
@@ -442,6 +508,7 @@ namespace bt
             g_sbc_decoder->configure(&g_sbc_decoder_context, SBC_MODE_STANDARD, handle_pcm_data, nullptr);
 
             btstack_ring_buffer_init(&g_sbc_frame_ring_buffer, g_sbc_frame_storage, sizeof(g_sbc_frame_storage));
+            g_sbc_frames_buffered = 0;
             btstack_ring_buffer_init(&g_decoded_audio_ring_buffer, g_decoded_audio_storage, sizeof(g_decoded_audio_storage));
             btstack_resample_init(&g_resample_instance, configuration->num_channels);
             g_resampling_min_factor = btstack_resample_get_min_factor_for_output_capacity(SBC_MAX_AUDIO_FRAMES_PER_BLOCK, RESAMPLE_OUTPUT_FRAMES);
@@ -473,6 +540,7 @@ namespace bt
             // Discard pending data
             btstack_ring_buffer_reset(&g_decoded_audio_ring_buffer);
             btstack_ring_buffer_reset(&g_sbc_frame_ring_buffer);
+            g_sbc_frames_buffered = 0;
         }
 
         void media_processing_close()
@@ -514,7 +582,7 @@ namespace bt
         void handle_l2cap_media_data_packet(uint8_t seid, uint8_t* packet, uint16_t size)
         {
             // Only the current source's stream (a replaced source may still be sending on the other endpoint)
-            if (seid != g_a2dp.a2dp_local_seid)
+            if (seid != g_a2dp.a2dp_local_seid || !g_media_initialized)
                 return;
 
             int pos = 0;
@@ -528,12 +596,32 @@ namespace bt
             uint8_t* packet_begin = packet + pos;
 
             // Store the SBC frames for playback_handler() to decode
-            g_sbc_frame_size = packet_length / num_frames;
-            if (btstack_ring_buffer_write(&g_sbc_frame_ring_buffer, packet_begin, packet_length) != ERROR_CODE_SUCCESS)
-                dbg_print("bt: SBC ring buffer full\n");
+            const int frame_size = packet_length / num_frames;
+            if (frame_size == 0 || frame_size > MAX_SBC_FRAME_SIZE || packet_length % num_frames != 0)
+            {
+                dbg_print("bt: media packet dropped, %d SBC frames in %d bytes\n", num_frames, packet_length);
+                return;
+            }
+            if (frame_size != g_sbc_frame_size)
+            {
+                dbg_print("bt: SBC frame size %d -> %d bytes, %d frames buffered\n", g_sbc_frame_size, frame_size, g_sbc_frames_buffered);
+                g_sbc_frame_size = frame_size;
+            }
+            for (int i = 0; i < num_frames; i++)
+            {
+                if (btstack_ring_buffer_bytes_free(&g_sbc_frame_ring_buffer) < 1u + frame_size)
+                {
+                    dbg_print("bt: SBC ring buffer full\n");
+                    break;
+                }
+                uint8_t size_byte = (uint8_t)frame_size;
+                btstack_ring_buffer_write(&g_sbc_frame_ring_buffer, &size_byte, 1);
+                btstack_ring_buffer_write(&g_sbc_frame_ring_buffer, packet_begin + i * frame_size, frame_size);
+                g_sbc_frames_buffered++;
+            }
 
             // Compensate for clock drift between source and DAC by the buffer's fill level
-            const int sbc_frames_in_buffer = btstack_ring_buffer_bytes_available(&g_sbc_frame_ring_buffer) / g_sbc_frame_size;
+            const int sbc_frames_in_buffer = g_sbc_frames_buffered;
             constexpr uint32_t nominal_factor = 0x10000; // 16.16 fixed point
             constexpr uint32_t compensation = 0x00100;
             uint32_t resampling_factor = nominal_factor;
@@ -708,6 +796,7 @@ namespace bt
                     g_source_con_handle = g_a2dp.con_handle;
                     bd_addr_copy(g_source_addr, g_a2dp.addr);
                     dbg_print("bt: A2DP connected to %s%s\n", bd_addr_to_str(g_a2dp.addr), g_a2dp.outgoing ? " (by us)" : "");
+                    begin_source_volume(g_a2dp.addr);
                     adopt_preferred(g_a2dp.addr);
                     if (is_preferred(g_a2dp.addr) && g_reconnect_paused)
                     {
@@ -792,6 +881,7 @@ namespace bt
                         break;
                     dbg_print("bt: stream started\n");
                     g_a2dp.streaming = true;
+                    g_stream_started_ms = btstack_run_loop_get_time_ms();
                     if (g_a2dp.sbc_configuration.reconfigure)
                         media_processing_close();
                     media_processing_init(&g_a2dp.sbc_configuration); // Playback starts once the buffer has filled
@@ -834,16 +924,6 @@ namespace bt
             }
         }
 
-        void set_volume(uint8_t volume, bool notify_source)
-        {
-            volume = btstack_min(volume, 127);
-            g_source_volume = volume;
-            btstack_audio_sink_get_instance()->set_volume(FIXED_FULL_VOLUME ? 127 : volume);
-            if (notify_source && g_avrcp_cid != 0)
-                avrcp_target_volume_changed(g_avrcp_cid, volume);
-            push_event(event_type::volume, volume);
-        }
-
         void avrcp_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packet, uint16_t size)
         {
             if (packet_type != HCI_EVENT_PACKET || hci_event_packet_get_type(packet) != HCI_EVENT_AVRCP_META)
@@ -861,7 +941,11 @@ namespace bt
                         break;
                     }
                     g_avrcp_cid = avrcp_subevent_connection_established_get_avrcp_cid(packet); // The newest source's
+                    g_avrcp_connected_ms = btstack_run_loop_get_time_ms();
                     dbg_print("bt: AVRCP connected\n");
+                    bd_addr_t addr;
+                    avrcp_subevent_connection_established_get_bd_addr(packet, addr);
+                    begin_source_volume(addr);
 
                     // Let the source control our volume (AVRCP absolute volume), starting from the current one
                     avrcp_target_support_event(g_avrcp_cid, AVRCP_NOTIFICATION_EVENT_VOLUME_CHANGED);
@@ -897,6 +981,7 @@ namespace bt
                         break; // From a source being replaced
                     const uint8_t volume = avrcp_subevent_notification_volume_changed_get_absolute_volume(packet);
                     dbg_print("bt: volume %u/127 from source\n", volume);
+                    g_volume_decided = true;
                     set_volume(volume, false);
                     break;
                 }
@@ -906,7 +991,10 @@ namespace bt
                         avrcp_subevent_operation_get_avrcp_cid(packet) != g_avrcp_cid)
                         break;
                     const uint8_t volume = g_source_volume;
-                    switch ((avrcp_operation_id_t)avrcp_subevent_operation_get_operation_id(packet))
+                    const uint8_t operation = avrcp_subevent_operation_get_operation_id(packet);
+                    if (operation == AVRCP_OPERATION_ID_VOLUME_UP || operation == AVRCP_OPERATION_ID_VOLUME_DOWN)
+                        g_volume_decided = true;
+                    switch ((avrcp_operation_id_t)operation)
                     {
                         case AVRCP_OPERATION_ID_VOLUME_UP:   set_volume(btstack_min(volume + 8, 127), true); break;
                         case AVRCP_OPERATION_ID_VOLUME_DOWN: set_volume(volume > 8 ? volume - 8 : 0, true); break;
@@ -986,6 +1074,8 @@ namespace bt
                 g_bootsel_pressed = bootsel;
                 push_event(event_type::bootsel, bootsel ? 1 : 0);
             }
+
+            check_source_volume();
 
             // Close the pairing window when it runs out
             if (g_pairing_window && (int32_t)(btstack_run_loop_get_time_ms() - g_pairing_window_end_ms) >= 0)

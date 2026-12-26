@@ -41,7 +41,8 @@ constexpr uint32_t POWER_MIN_OFF_MS = 3000;            // Stay off at least this
 // Raise it if the source sends low-level noise instead of digital silence.
 constexpr int16_t SIGNAL_THRESHOLD = 32;
 
-// Volume used until the source sets one over AVRCP (0..127)
+// Volume used until the source sets one over AVRCP (0..127). A source that never does (Echo Dot: it scales the
+// audio itself) is switched to 127 about 2 s after it starts playing.
 constexpr uint8_t DEFAULT_VOLUME = 100;
 
 // true: always play at full scale and leave loudness to the speakers' own volume knobs. The source's volume

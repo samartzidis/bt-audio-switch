@@ -11,7 +11,7 @@ Raspberry Pi Pico W firmware that turns a pair of powered monitors (e.g. M-Audio
 - **Pairing.** The Pico is discoverable only while nothing is paired (first setup) or for 2 minutes after a click of its button. Devices that have paired once connect directly at any time, without it being discoverable.
 - **Button.** The Pico's own BOOTSEL button (or an optional push button on GP14). A single click opens the 2-minute pairing window, also while something plays. A long press (3 s) disconnects the current source; the LED then flickers fast while the button stays held. Held on to 10 s, it forgets all pairings, and the LED flickers much faster until the button is released; the Pico is then discoverable for setup again.
 - **LED.** Double blink: discoverable. Short blink every 2 s: waiting for a paired source. Steady: connected, nothing playing. Fast flashing: playing.
-- **Volume.** Sources that support AVRCP absolute volume control it; it is applied digitally before the DAC. With `FIXED_FULL_VOLUME = true` in `src/board.h` it is ignored and the output always plays at full scale, for setting the level on the monitors' own knobs (never use that with headphones).
+- **Volume.** Sources that support AVRCP absolute volume control it; it is applied digitally before the DAC. Sources that don't, such as an Echo Dot, adjust their own audio and are played at full scale. With `FIXED_FULL_VOLUME = true` in `src/board.h` it is ignored and the output always plays at full scale, for setting the level on the monitors' own knobs (never use that with headphones).
 
 Built on the Pico SDK 2.3.1 and its BTstack, with no Arduino layer. The firmware is in C\+\+.
 
