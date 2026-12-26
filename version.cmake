@@ -1,0 +1,28 @@
+
+# Firmware version: <major>.<minor>.<git commit count>+<build type>.<short sha>
+set(VERSION_MAJOR "0")
+set(VERSION_MINOR "1")
+
+execute_process(
+    COMMAND git rev-list --count HEAD
+    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} OUTPUT_VARIABLE GIT_COMMIT_COUNT ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE
+)
+execute_process(
+    COMMAND git rev-parse --short HEAD
+    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} OUTPUT_VARIABLE GIT_SHORT_SHA ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE
+)
+
+# No commits yet (or no git): keep the version well-formed
+if(NOT GIT_COMMIT_COUNT)
+    set(GIT_COMMIT_COUNT "0")
+endif()
+if(NOT GIT_SHORT_SHA)
+    set(GIT_SHORT_SHA "nogit")
+endif()
+
+string(TOLOWER ${CMAKE_BUILD_TYPE} CMAKE_BUILD_TYPE_TOLOWER)
+
+set(VERSION_SHORT_STRING ${VERSION_MAJOR}.${VERSION_MINOR}.${GIT_COMMIT_COUNT})
+set(VERSION_STRING ${VERSION_SHORT_STRING}+${CMAKE_BUILD_TYPE_TOLOWER}.${GIT_SHORT_SHA})
+
+message(STATUS "VERSION_STRING=\"${VERSION_STRING}\"")

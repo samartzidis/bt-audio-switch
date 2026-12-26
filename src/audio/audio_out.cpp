@@ -1,0 +1,274 @@
+#include "audio_out.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+
+#include "pico/stdlib.h"
+#include "hardware/clocks.h"
+#include "hardware/dma.h"
+#include "hardware/irq.h"
+#include "hardware/pio.h"
+#include "hardware/sync.h"
+#include "btstack_run_loop.h"
+
+#include "i2s_out.pio.h"
+#include "globals.h"
+#include "logger.h"
+
+// How it works
+//
+// The DMA channel sends one buffer at a time to the PIO TX FIFO and raises DMA_IRQ_1 when done. The interrupt
+// starts the next filled buffer, or a buffer of silence if none is ready, so I2S never stops. Buffers are used
+// in ring order: the interrupt advances g_play_index, the BTstack run loop (the "fill side") writes at
+// g_fill_index. g_filled counts the buffers filled and not yet finished, the one playing included, so
+// g_fill_index == (g_play_index + g_filled) % NUM_BUFFERS always holds and a buffer still playing is never
+// overwritten. Both sides run on core 1; the fill side changes g_filled with interrupts disabled.
+//
+// After freeing a buffer the interrupt asks BTstack to poll its data sources, and the data source below
+// refills the free buffers from BTstack's playback callback (the A2DP sink's SBC decoder).
+
+namespace audio_out
+{
+    namespace
+    {
+        constexpr uint32_t NUM_BUFFERS = 4;
+        constexpr uint32_t FRAMES_PER_BUFFER = 256; // 5.8 ms at 44.1 kHz: 23 ms of output buffering in all
+        constexpr uint32_t DEFAULT_SAMPLE_RATE = 44100;
+
+        typedef void (*playback_cb_t)(int16_t* buffer, uint16_t num_frames, const btstack_audio_context_t* context);
+
+        // One stereo frame per word: int16_t left, then right.
+        // Both must be in RAM, so never const: the DMA reads them continuously, and a DMA read from flash
+        // while BTstack writes a link key to flash (at pairing) stalls the bus and hangs the chip.
+        uint32_t g_buffers[NUM_BUFFERS][FRAMES_PER_BUFFER];
+        uint32_t g_silence[FRAMES_PER_BUFFER] = { };
+
+        PIO g_pio = nullptr;
+        uint g_sm = 0;
+        int g_dma = -1;
+        uint32_t g_sample_rate = DEFAULT_SAMPLE_RATE;
+        btstack_data_source_t g_data_source = { };
+
+        // Shared with the DMA interrupt
+        volatile uint32_t g_play_index = 0;     // interrupt only
+        volatile bool g_playing_buffer = false; // interrupt only: DMA is sending g_buffers[g_play_index], not silence
+        volatile uint32_t g_filled = 0;
+        volatile bool g_streaming = false;
+        volatile uint32_t g_underruns = 0;
+
+        // Fill side (BTstack run loop)
+        uint32_t g_fill_index = 0;
+        playback_cb_t g_playback = nullptr;
+        uint8_t g_volume = 127;
+        int32_t g_gain_q15 = 32768;
+        int16_t g_signal_threshold = 0;
+        uint32_t g_last_signal_ms = 0;
+
+        void __isr __not_in_flash_func(dma_irq_handler)()
+        {
+            if (!dma_channel_get_irq1_status(g_dma))
+                return; // Shared handler: another channel's interrupt
+            dma_channel_acknowledge_irq1(g_dma);
+
+            if (g_playing_buffer) // The buffer that just finished is free again
+            {
+                g_play_index = (g_play_index + 1) % NUM_BUFFERS;
+                g_filled = g_filled - 1;
+            }
+
+            if (!g_streaming) // Stream stopped: drop what is queued (keeps the ring invariant)
+            {
+                g_play_index = (g_play_index + g_filled) % NUM_BUFFERS;
+                g_filled = 0;
+            }
+
+            const uint32_t* next = g_silence;
+            g_playing_buffer = g_filled > 0;
+            if (g_playing_buffer)
+                next = g_buffers[g_play_index];
+            else if (g_streaming)
+                g_underruns = g_underruns + 1;
+
+            dma_channel_transfer_from_buffer_now(g_dma, next, FRAMES_PER_BUFFER);
+
+            if (g_streaming)
+                btstack_run_loop_poll_data_sources_from_irq();
+        }
+
+        void set_sample_rate(uint32_t sample_rate)
+        {
+            // Two PIO cycles per bit clock, 32 bit clocks per frame. 16.8 fixed-point divider.
+            const uint32_t divider = clock_get_hz(clk_sys) * 4 / sample_rate;
+            pio_sm_set_clkdiv_int_frac8(g_pio, g_sm, divider >> 8u, divider & 0xffu);
+            g_sample_rate = sample_rate;
+        }
+
+        // Volume curve: gain = (volume / 127)^2, i.e. 0 dB at 127, -12 dB at 64, -24 dB at 32, muted at 0
+        int32_t gain_q15_for_volume(uint8_t volume)
+        {
+            const int32_t v = std::min<int32_t>(volume, 127);
+            return v * v * 32768 / (127 * 127);
+        }
+
+        // Apply the volume in place and note when the output is not silent
+        void apply_volume_and_measure(int16_t* samples, uint32_t count)
+        {
+            int32_t peak = 0;
+            for (uint32_t i = 0; i < count; i++)
+            {
+                const int32_t s = (samples[i] * g_gain_q15) >> 15;
+                samples[i] = (int16_t)s;
+                peak = std::max(peak, std::abs(s));
+            }
+
+            if (peak > g_signal_threshold)
+                g_last_signal_ms = to_ms_since_boot(get_absolute_time());
+        }
+
+        void fill_buffers()
+        {
+            while (g_streaming && g_playback != nullptr && g_filled < NUM_BUFFERS)
+            {
+                int16_t* samples = reinterpret_cast<int16_t*>(g_buffers[g_fill_index]);
+                memset(samples, 0, sizeof(g_buffers[0])); // The callback leaves the rest untouched when it runs dry
+                g_playback(samples, FRAMES_PER_BUFFER, nullptr);
+                apply_volume_and_measure(samples, FRAMES_PER_BUFFER * 2);
+
+                g_fill_index = (g_fill_index + 1) % NUM_BUFFERS;
+                const uint32_t irq = save_and_disable_interrupts();
+                g_filled = g_filled + 1;
+                restore_interrupts(irq);
+            }
+        }
+
+        void data_source_handler(btstack_data_source_t* ds, btstack_data_source_callback_type_t callback_type)
+        {
+            if (callback_type == DATA_SOURCE_CALLBACK_POLL)
+                fill_buffers();
+        }
+
+        // btstack_audio_sink_t implementation
+
+        int sink_init(uint8_t channels, uint32_t sample_rate, playback_cb_t playback)
+        {
+            dbg_print("audio_out: init, %u channels, %lu Hz\n", channels, (unsigned long)sample_rate);
+            if (channels != 2)
+                return -1; // The A2DP sink always decodes to stereo
+
+            g_streaming = false;
+            g_playback = playback;
+            if (sample_rate != g_sample_rate)
+                set_sample_rate(sample_rate);
+            return 0;
+        }
+
+        uint32_t sink_get_samplerate()
+        {
+            return g_sample_rate;
+        }
+
+        void sink_set_volume(uint8_t volume)
+        {
+            g_volume = std::min<uint8_t>(volume, 127);
+            g_gain_q15 = gain_q15_for_volume(g_volume);
+        }
+
+        void sink_start_stream()
+        {
+            dbg_print("audio_out: start stream\n");
+            g_streaming = true;
+            fill_buffers(); // Queue audio now rather than after the next silence buffer
+        }
+
+        void sink_stop_stream()
+        {
+            dbg_print("audio_out: stop stream (%lu underruns so far)\n", (unsigned long)g_underruns);
+            g_streaming = false; // The interrupt drops the queued buffers and keeps sending silence
+        }
+
+        void sink_close()
+        {
+            dbg_print("audio_out: close\n");
+            g_streaming = false;
+            g_playback = nullptr;
+        }
+
+        const btstack_audio_sink_t g_sink = {
+            sink_init,
+            sink_get_samplerate,
+            sink_set_volume,
+            sink_start_stream,
+            sink_stop_stream,
+            sink_close,
+        };
+    }
+
+    bool init(unsigned pin_data, unsigned pin_bclk, int16_t signal_threshold)
+    {
+        g_signal_threshold = signal_threshold;
+
+        const unsigned pin_lo = std::min(pin_data, pin_bclk);
+        const unsigned pin_hi = std::max(pin_data, pin_bclk + 1);
+        uint offset = 0;
+        if (!pio_claim_free_sm_and_add_program_for_gpio_range(&i2s_out_program, &g_pio, &g_sm, &offset,
+                                                              pin_lo, pin_hi - pin_lo + 1, true))
+        {
+            dbg_print("audio_out: no free PIO state machine\n");
+            return false;
+        }
+        i2s_out_program_init(g_pio, g_sm, offset, pin_data, pin_bclk);
+        set_sample_rate(DEFAULT_SAMPLE_RATE);
+
+        g_dma = dma_claim_unused_channel(false);
+        if (g_dma < 0)
+        {
+            dbg_print("audio_out: no free DMA channel\n");
+            return false;
+        }
+
+        dma_channel_config c = dma_channel_get_default_config(g_dma);
+        channel_config_set_transfer_data_size(&c, DMA_SIZE_32);
+        channel_config_set_read_increment(&c, true);
+        channel_config_set_write_increment(&c, false);
+        channel_config_set_dreq(&c, pio_get_dreq(g_pio, g_sm, true));
+        dma_channel_configure(g_dma, &c, &g_pio->txf[g_sm], g_silence, FRAMES_PER_BUFFER, false);
+
+        // The handler runs on the core that enables the interrupt: this one, BTstack's
+        dma_channel_set_irq1_enabled(g_dma, true);
+        irq_add_shared_handler(DMA_IRQ_1, dma_irq_handler, PICO_SHARED_IRQ_HANDLER_DEFAULT_ORDER_PRIORITY);
+        irq_set_enabled(DMA_IRQ_1, true);
+
+        btstack_run_loop_set_data_source_handler(&g_data_source, &data_source_handler);
+        btstack_run_loop_enable_data_source_callbacks(&g_data_source, DATA_SOURCE_CALLBACK_POLL);
+        btstack_run_loop_add_data_source(&g_data_source);
+
+        sink_set_volume(g_volume);
+
+        dma_channel_start(g_dma);
+        pio_sm_set_enabled(g_pio, g_sm, true);
+
+        dbg_print("audio_out: I2S running (PIO%u SM%u, DMA %d)\n", pio_get_index(g_pio), g_sm, g_dma);
+        return true;
+    }
+
+    const btstack_audio_sink_t* sink()
+    {
+        return &g_sink;
+    }
+
+    uint32_t last_signal_ms()
+    {
+        return g_last_signal_ms;
+    }
+
+    uint32_t underrun_count()
+    {
+        return g_underruns;
+    }
+
+    uint8_t volume()
+    {
+        return g_volume;
+    }
+}
