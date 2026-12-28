@@ -60,30 +60,13 @@ constexpr bool FIXED_FULL_VOLUME = false;
 //   Dialogue: for movies. Less bass covering the voices, more consonants; quiet speech is raised, loud effects turned down
 //   Night:    for listening late or quietly. Little deep bass, and an even level: whispers and explosions closer together
 //   Music:    a little more bass and treble, which ears miss at low volume. No leveller, so music keeps its dynamics
-// Each has filters (type, Hz, dB, Q) and sliders (dB at 60, 250, 1k, 3k and 10k); the flag says which are used. Both
-// sound the same, in Dialogue to within 1 dB.
-// The filters' preamp makes room for the largest boost. With the leveller it isn't needed: the leveller and its limiter
-// control the level.
+// Each has the levels of the sliders (dB at 60, 250, 1k, 3k and 10k) and the leveller.
 constexpr settings::factory_preset SOUND_PRESETS[] = {
-    { { "Flat", 0, 0, { }, { } }, false, { } },
-    { { "Dialogue", 0, 3,
-        { { dsp::band_type::low_shelf, 200, -5, 0.7f },
-          { dsp::band_type::peak, 400, -2, 1.0f },
-          { dsp::band_type::peak, 3000, 4, 0.8f } },
-        { true, -35, 3, 10, -65, 5, 300 } }, // Threshold dB, ratio, boost dB, gate dB, attack ms, release ms
-      true, { -5.5f, -3, -0.5f, 4, 0 } },
-    { { "Night", 0, 3,
-        { { dsp::band_type::low_shelf, 110, -8, 0.7f },
-          { dsp::band_type::peak, 250, -2, 0.7f },
-          { dsp::band_type::peak, 3000, 3, 0.7f } },
-        { true, -35, 5, 12, -65, 5, 300 } },
-      true, { -8, -2, 0, 3, 0 } },
-    { { "Music", -3.2f, 3,
-        { { dsp::band_type::low_shelf, 110, 3.5f, 0.7f },
-          { dsp::band_type::peak, 1000, -1, 0.7f },
-          { dsp::band_type::high_shelf, 7000, 2, 0.7f } },
-        { } },
-      true, { 3.5f, 0, -1, 0, 2 } },
+    { "Flat", { }, { } },
+    // Threshold dB, ratio, boost dB, gate dB, attack ms, release ms
+    { "Dialogue", { -5.5f, -3, -0.5f, 4, 0 }, { true, -35, 3, 10, -65, 5, 300 } },
+    { "Night", { -8, -2, 0, 3, 0 }, { true, -35, 5, 12, -65, 5, 300 } },
+    { "Music", { 3.5f, 0, -1, 0, 2 }, { } },
 };
 
 // Debug builds: print BTstack's own info and error log on the console. Noisy; for diagnosing connection

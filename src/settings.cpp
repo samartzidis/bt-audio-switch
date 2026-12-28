@@ -10,25 +10,6 @@
 
 namespace settings
 {
-    // Version 4, with seven fixed presets: Flat, Dialogue, Night, Music, Custom 1, Custom 2, Custom 3
-    struct preset_v4
-    {
-        char name[12];
-        int16_t preamp;
-        band bands[NUM_BANDS];
-        int16_t leveller[7];
-        int16_t use_sliders;
-        int16_t sliders[10];
-    };
-    struct data_v4
-    {
-        uint16_t version;
-        uint16_t default_preset;
-        preset_v4 presets[7];
-        source sources[NUM_SOURCES];
-    };
-    static_assert(sizeof(data_v4) == 770 && sizeof(data_v4) != sizeof(data));
-
     namespace
     {
         struct range
@@ -42,7 +23,7 @@ namespace settings
         constexpr range GAIN = { -120, 120 };
         constexpr range Q = { 10, 1000 };
         constexpr range VOICE = { 0, 120 };
-        constexpr range PREAMP = { -240, 120 };
+        constexpr band NO_FILTER = { 0, 1000, 0, 100 };
         constexpr range LEVELLER[7] = { { 0, 1 }, { -600, 0 }, { 10, 200 }, { 0, 180 }, { -960, -200 }, { 1, 200 }, { 20, 3000 } };
 
         /// Splits the command into words and numbers
@@ -186,66 +167,42 @@ namespace settings
 
     preset store::from_factory(const factory_preset& f)
     {
-        const dsp::preset& p = f.sound;
         preset result = { };
-        strncpy(result.name, p.name, sizeof(result.name) - 1);
+        strncpy(result.name, f.name, sizeof(result.name) - 1);
         memcpy(result.first_name, result.name, sizeof(result.first_name));
-        result.preamp = (int16_t)lroundf(p.preamp_db * 10);
-        for (size_t i = 0; i < NUM_BANDS; i++)
-        {
-            const bool used = i < p.num_bands;
-            const dsp::band& b = p.bands[i];
-            result.bands[i] = used ? band{ (int16_t)((int)b.type + 1), (int16_t)b.frequency_hz, (int16_t)lroundf(b.gain_db * 10),
-                                           (int16_t)lroundf(b.q * 100) }
-                                   : band{ 0, 1000, 0, 100 };
-        }
-        const dsp::leveller_settings& l = p.leveller;
+        std::fill(std::begin(result.bands), std::end(result.bands), NO_FILTER);
+        const dsp::leveller_settings& l = f.leveller;
         const bool set = l.ratio >= 1; // Otherwise the preset doesn't use it: start from sensible values, switched off
         const int16_t values[7] = { l.enabled, (int16_t)lroundf(set ? l.threshold_db * 10 : -350),
                                     (int16_t)lroundf(set ? l.ratio * 10 : 30), (int16_t)lroundf(set ? l.boost_db * 10 : 100),
                                     (int16_t)lroundf(set ? l.gate_db * 10 : -650), (int16_t)lroundf(set ? l.attack_ms : 5),
                                     (int16_t)lroundf(set ? l.release_ms : 300) };
         std::copy(std::begin(values), std::end(values), result.leveller);
-        result.use_sliders = f.use_sliders;
         for (size_t i = 0; i < NUM_SLIDERS; i++)
             result.sliders[i] = (int16_t)lroundf(f.sliders[i] * 10);
-        result.voice = (int16_t)lroundf(p.voice_db * 10);
+        result.voice = (int16_t)lroundf(f.voice_db * 10);
         return result;
     }
 
     bool store::is_valid(const preset& p)
     {
         bool ok = is_name(p.name, sizeof(p.name)) && is_name(p.first_name, sizeof(p.first_name)) &&
-                  p.built_in >= 0 && p.built_in < (int)NUM_BUILT_IN && PREAMP.contains(p.preamp);
+                  p.built_in >= 0 && p.built_in < (int)NUM_BUILT_IN;
         for (const band& b : p.bands)
             ok = ok && TYPE.contains(b.type) && FREQUENCY.contains(b.frequency_hz) && GAIN.contains(b.gain) && Q.contains(b.q);
         for (size_t i = 0; i < 7; i++)
             ok = ok && LEVELLER[i].contains(p.leveller[i]);
         for (const int16_t gain : p.sliders)
             ok = ok && GAIN.contains(gain);
-        return ok && VOICE.contains(p.voice) && (p.use_sliders == 0 || p.use_sliders == 1);
+        return ok && VOICE.contains(p.voice);
     }
 
     bool store::load(const void* stored, size_t size)
     {
         static data d; // Not on the stack, which is small
-        if (size == sizeof(data_v4))
-        {
-            static data_v4 old;
-            memcpy(&old, stored, sizeof(old));
-            if (old.version != 4 || old.default_preset >= std::size(old.presets) ||
-                !std::all_of(std::begin(old.sources), std::end(old.sources), [](const source& s) { return s.preset < std::size(old.presets); }))
-                return false;
-            convert(old, d);
-        }
-        else if (size == sizeof(d))
-        {
-            memcpy(&d, stored, sizeof(d));
-        }
-        else
-        {
+        if (size != sizeof(d))
             return false;
-        }
+        memcpy(&d, stored, sizeof(d));
         if (d.version != VERSION || d.num_presets < 1 || d.num_presets > MAX_PRESETS || d.default_preset >= d.num_presets)
             return false;
         if (!std::all_of(d.presets, d.presets + d.num_presets, is_valid))
@@ -258,45 +215,6 @@ namespace settings
         current_ = d;
         saved_ = d;
         return true;
-    }
-
-    // The custom presets are left out if they were never changed and nothing uses them
-    void store::convert(const data_v4& old, data& to) const
-    {
-        to = { };
-        to.version = VERSION;
-        std::copy(std::begin(old.sources), std::end(old.sources), to.sources);
-        const preset flat = from_factory(factory_[0]);
-        for (size_t i = 0; i < std::size(old.presets); i++)
-        {
-            const preset_v4& from = old.presets[i];
-            const bool custom = i >= NUM_BUILT_IN;
-            preset p = custom ? flat : from_factory(factory_[i]); // For the first name
-            p.built_in = custom ? 0 : (int16_t)i;
-            if (custom)
-                snprintf(p.first_name, sizeof(p.first_name), "Custom %u", (unsigned)(i - NUM_BUILT_IN + 1) % 10);
-            memcpy(p.name, from.name, sizeof(p.name));
-            p.preamp = from.preamp;
-            memcpy(p.bands, from.bands, sizeof(p.bands));
-            memcpy(p.leveller, from.leveller, sizeof(p.leveller));
-            p.use_sliders = from.use_sliders;
-            memcpy(p.sliders, from.sliders, sizeof(p.sliders));
-            p.voice = 0; // It had none
-
-            const bool in_use = old.default_preset == i ||
-                std::any_of(std::begin(old.sources), std::end(old.sources), [i](const source& s) { return s.used && s.preset == i; });
-            const bool changed = memcmp(p.name, p.first_name, sizeof(p.name)) != 0 || p.preamp != flat.preamp ||
-                memcmp(p.bands, flat.bands, sizeof(p.bands)) != 0 || memcmp(p.leveller, flat.leveller, sizeof(p.leveller)) != 0 ||
-                memcmp(p.sliders, flat.sliders, sizeof(p.sliders)) != 0;
-            if (custom && !in_use && !changed)
-                continue;
-            if (old.default_preset == i)
-                to.default_preset = to.num_presets;
-            for (size_t j = 0; j < NUM_SOURCES; j++)
-                if (old.sources[j].preset == i)
-                    to.sources[j].preset = (uint8_t)to.num_presets;
-            to.presets[to.num_presets++] = p;
-        }
     }
 
     void store::remove_preset(size_t index)
@@ -391,40 +309,21 @@ namespace settings
         const preset& p = current_.presets[index];
         dsp::preset result = { };
         result.name = p.name;
-        result.preamp_db = p.preamp / 10.0f;
         result.voice_db = p.voice / 10.0f;
-        if (p.use_sliders)
-        {
-            result.preamp_db = p.leveller[0] ? 0 : -room_for(p) / 10.0f; // The leveller's limiter makes room itself
-            for (size_t i = 0; i < NUM_SLIDERS; i++)
-                if (p.sliders[i] != 0)
-                    result.bands[result.num_bands++] = { SLIDERS[i].type, (float)SLIDERS[i].frequency_hz, p.sliders[i] / 10.0f, SLIDERS[i].q / 100.0f };
-        }
+        // Those that change nothing are left out: they would take time. The filters come first, so that they stay in place
+        // when a slider passes 0
         for (const band& b : p.bands)
-        {
-            if (p.use_sliders)
-                break;
-            if (b.type == 0 || (b.gain == 0 && b.type != 1 + (int)dsp::band_type::high_pass)) // Changes nothing: don't spend time on it
-                continue;
-            result.bands[result.num_bands++] = { (dsp::band_type)(b.type - 1), (float)b.frequency_hz, b.gain / 10.0f, b.q / 100.0f };
-        }
+            if (b.type != 0 && (b.gain != 0 || b.type == 1 + (int)dsp::band_type::high_pass))
+                result.bands[result.num_bands++] = { (dsp::band_type)(b.type - 1), (float)b.frequency_hz, b.gain / 10.0f, b.q / 100.0f };
+        for (size_t i = 0; i < NUM_SLIDERS; i++)
+            if (p.sliders[i] != 0)
+                result.bands[result.num_bands++] = { SLIDERS[i].type, (float)SLIDERS[i].frequency_hz, p.sliders[i] / 10.0f, SLIDERS[i].q / 100.0f };
+        // Room for what is raised, so that loud sound isn't distorted. The leveller's limiter makes room itself
+        if (p.leveller[0] == 0)
+            result.preamp_db = -std::ceil(dsp::highest_gain_db(result) * 10 - 0.05f) / 10;
         const int16_t* const l = p.leveller;
         result.leveller = { l[0] != 0, l[1] / 10.0f, l[2] / 10.0f, l[3] / 10.0f, l[4] / 10.0f, (float)l[5], (float)l[6] };
         return result;
-    }
-
-    // The largest boost the sliders and the voice boost add up to, in tenths of a dB
-    int16_t store::room_for(const preset& p)
-    {
-        int highest = 0;
-        for (const auto& row : GAIN_OVERLAP)
-        {
-            int sum = p.voice * row[NUM_SLIDERS];
-            for (size_t i = 0; i < NUM_SLIDERS; i++)
-                sum += p.sliders[i] * row[i];
-            highest = std::max(highest, (sum + 99) / 100);
-        }
-        return (int16_t)highest;
     }
 
     size_t store::write_settings(const live_status& status, char* reply, size_t size) const
@@ -434,19 +333,18 @@ namespace settings
               is_dirty() ? "true" : "false", bluetooth_name_[0] != '\0' ? bluetooth_name_ : status.built_in_name);
         for (size_t i = 0; i < NUM_SLIDERS; i++)
             w.add("%s%d", i == 0 ? "" : ",", SLIDERS[i].label_hz);
-        w.add("],\"overlap\":[");
-        for (size_t i = 0; i <= NUM_SLIDERS; i++)
-            for (size_t j = 0; j <= NUM_SLIDERS; j++)
-                w.add("%s%d%s", j > 0 ? "," : i > 0 ? ",[" : "[", GAIN_OVERLAP[i][j], j == NUM_SLIDERS ? "]" : "");
+        w.add("],\"slider_filters\":[");
+        for (size_t i = 0; i < NUM_SLIDERS; i++)
+            w.add("%s[%d,%d,%d]", i == 0 ? "" : ",", (int)SLIDERS[i].type + 1, SLIDERS[i].frequency_hz, SLIDERS[i].q);
         w.add("],\"max_presets\":%u,\"built_in\":[", (unsigned)MAX_PRESETS);
         for (size_t i = 0; i < NUM_BUILT_IN; i++)
-            w.add("%s\"%s\"", i == 0 ? "" : ",", factory_[i].sound.name);
+            w.add("%s\"%s\"", i == 0 ? "" : ",", factory_[i].name);
         w.add("],\"presets\":[");
         for (size_t i = 0; i < current_.num_presets; i++)
         {
             const preset& p = current_.presets[i];
-            w.add("%s{\"name\":\"%s\",\"first_name\":\"%s\",\"built_in\":%d,\"preamp\":%d,\"bands\":[", i == 0 ? "" : ",",
-                  p.name, p.first_name, p.built_in, p.preamp);
+            w.add("%s{\"name\":\"%s\",\"first_name\":\"%s\",\"built_in\":%d,\"bands\":[", i == 0 ? "" : ",",
+                  p.name, p.first_name, p.built_in);
             for (size_t j = 0; j < NUM_BANDS; j++)
                 w.add("%s[%d,%d,%d,%d]", j == 0 ? "" : ",", p.bands[j].type, p.bands[j].frequency_hz, p.bands[j].gain, p.bands[j].q);
             w.add("],\"leveller\":[");
@@ -456,7 +354,7 @@ namespace settings
             w.add("],\"leveller_defaults\":[");
             for (size_t j = 0; j < 7; j++)
                 w.add("%s%d", j == 0 ? "" : ",", factory.leveller[j]);
-            w.add("],\"voice\":%d,\"mode\":%d,\"sliders\":[", p.voice, p.use_sliders);
+            w.add("],\"voice\":%d,\"sliders\":[", p.voice);
             for (size_t j = 0; j < NUM_SLIDERS; j++)
                 w.add("%s%d", j == 0 ? "" : ",", p.sliders[j]);
             w.add("]}");
@@ -611,13 +509,6 @@ namespace settings
             if (ok)
                 memcpy(bluetooth_name_, name, sizeof(name));
         }
-        else if (p.word("mode"))
-        {
-            long mode;
-            ok = p.number(&index, EDITABLE_PRESET) && p.number(&mode, { 0, 1 }) && p.at_end();
-            if (ok)
-                current_.presets[index].use_sliders = (int16_t)mode;
-        }
         else if (p.word("slider"))
         {
             long number, gain;
@@ -631,13 +522,6 @@ namespace settings
             ok = p.number(&index, EDITABLE_PRESET) && p.number(&gain, VOICE) && p.at_end();
             if (ok)
                 current_.presets[index].voice = (int16_t)gain;
-        }
-        else if (p.word("preamp"))
-        {
-            long gain;
-            ok = p.number(&index, EDITABLE_PRESET) && p.number(&gain, PREAMP) && p.at_end();
-            if (ok)
-                current_.presets[index].preamp = (int16_t)gain;
         }
         else if (p.word("band"))
         {
@@ -672,7 +556,6 @@ namespace settings
                 preset& p = current_.presets[index];
                 const preset factory = from_factory(factory_[p.built_in]);
                 memcpy(p.name, p.first_name, sizeof(p.name));
-                p.preamp = factory.preamp;
                 std::copy(std::begin(factory.bands), std::end(factory.bands), p.bands);
                 std::copy(std::begin(factory.sliders), std::end(factory.sliders), p.sliders);
                 p.voice = factory.voice;
@@ -689,8 +572,6 @@ namespace settings
                 added = copy ? current_.presets[index] : from_factory(factory_[index]);
                 if (!copy)
                     added.built_in = (int16_t)index;
-                if (index == 0)
-                    added.use_sliders = 1; // Flat itself has none
                 memcpy(added.name, name, sizeof(name));
                 memcpy(added.first_name, name, sizeof(name));
             }

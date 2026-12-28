@@ -44,7 +44,7 @@ namespace dsp
         float release_ms;   // Coming back up when it gets quiet
     };
 
-    constexpr size_t MAX_BANDS = 5;
+    constexpr size_t MAX_BANDS = 9;
 
     struct preset
     {
@@ -55,6 +55,10 @@ namespace dsp
         leveller_settings leveller;
         float voice_db = 0; // Voice boost, 0..12
     };
+
+    /// The most the bands and the voice boost together raise any frequency, in dB; 0 if they raise nothing. Looks only
+    /// at each band's own peak and a few other frequencies, so it can miss a little. Without the preamp and leveller.
+    float highest_gain_db(const preset& p);
 
     class processor
     {

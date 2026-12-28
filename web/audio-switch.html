@@ -10,15 +10,14 @@
   loads nothing from the internet. The commands are described in src/settings.h.
 -->
 <style>
-  :root {
+  :root { /* As the system, unless chosen with the button */
     color-scheme: light dark;
-    --page: #f5f5f4; --surface: #ffffff; --line: #e2e2e0; --grid: #ececea;
-    --text: #191919; --muted: #666666; --accent: #257de0; --on-accent: #ffffff; --critical: #b32728;
+    --page: light-dark(#f5f5f4, #101010); --surface: light-dark(#ffffff, #191919); --line: light-dark(#e2e2e0, #333333);
+    --grid: light-dark(#ececea, #2a2a2a); --text: light-dark(#191919, #efefef); --muted: light-dark(#666666, #9c9c9c);
+    --accent: light-dark(#257de0, #338ced); --on-accent: #ffffff; --critical: light-dark(#b32728, #f07a7a);
   }
-  @media (prefers-color-scheme: dark) {
-    :root { --page: #101010; --surface: #191919; --line: #333333; --grid: #2a2a2a; --text: #efefef; --muted: #9c9c9c;
-            --accent: #338ced; --critical: #f07a7a; }
-  }
+  :root[data-theme=light] { color-scheme: light; }
+  :root[data-theme=dark] { color-scheme: dark; }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--page); color: var(--text); font: 15px/1.45 "Segoe UI", system-ui, sans-serif; }
   main { max-width: 880px; margin: 0 auto; padding: 0 16px 32px; }
@@ -30,6 +29,8 @@
   header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 12px; min-height: 60px;
     padding: 8px max(16px, calc(50% - 424px)); background: var(--page); border-bottom: 1px solid var(--line); }
   header h1 { flex: 1; }
+  #theme { padding: 8px; line-height: 0; }
+  #theme svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
   button, select, input[type=text], input[type=number] {
     font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
   button { cursor: pointer; }
@@ -45,14 +46,19 @@
   #now div { min-width: 90px; }
   #now dt { color: var(--muted); font-size: 13px; }
   #now dd { margin: 0; font-variant-numeric: tabular-nums; }
+  #leveled, #gainbox { display: flex; align-items: center; gap: 8px; }
+  #gain:has(+ :not([hidden])) { min-width: 44px; font-size: 11px; line-height: 1; color: var(--muted); } /* Beside the graph's middle line */
   #gaingraph svg { display: block; width: 220px; height: 44px; }
+  #gainends { display: flex; flex-direction: column; justify-content: space-between; height: 44px; font-size: 11px; line-height: 1; color: var(--muted); }
   #load.high { color: var(--critical); font-weight: 600; }
   #presets { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; border: 0; padding: 0; }
   #presets label { border: 1px solid var(--line); border-radius: 6px; padding: 8px 16px; cursor: pointer; }
   #presets label:has(:checked) { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
   #presets label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
   #presets input { position: absolute; opacity: 0; cursor: inherit; }
-  .title { display: flex; align-items: baseline; gap: 12px; }
+  #presetlabel { margin: 20px 0 0; color: var(--text); font-weight: 600; }
+  #usefor { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; }
   .title h2 { flex: 1; }
   #plot { position: relative; margin: 8px 0 16px; }
   #plot svg { display: block; width: 100%; height: auto; }
@@ -60,11 +66,15 @@
   #tip { position: absolute; top: 4px; padding: 4px 8px; background: var(--surface); border: 1px solid var(--line);
          border-radius: 6px; font-size: 13px; pointer-events: none; white-space: nowrap; }
   #tip strong { font-variant-numeric: tabular-nums; }
-  #mode { display: inline-flex; margin: 8px 0 0; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
-  #mode label { padding: 5px 14px; cursor: pointer; }
-  #mode label:has(:checked) { background: var(--accent); color: var(--on-accent); }
-  #mode label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
-  #mode input { position: absolute; opacity: 0; cursor: inherit; }
+  #spectrum { position: relative; margin-top: 16px; padding-left: 40px; }
+  #spectrum { --panel: #07090c; } /* Dark in both themes: the bars' colours need it */
+  #spectrum svg { display: block; width: 100%; height: 72px; border-radius: 4px;
+    background: radial-gradient(circle at 2px 1.5px, #2c3743 .8px, transparent 1.2px) 0 0 / 4px 4px var(--panel); }
+  #spectrum .segments { position: absolute; left: 40px; right: 0; top: 0; height: 72px; border-radius: 4px; pointer-events: none;
+    background: repeating-linear-gradient(transparent 0 3px, var(--panel) 3px 4px); }
+  #spectrum .scale { position: absolute; left: 0; width: 32px; text-align: right; font-size: 13px; line-height: 1; color: var(--muted); }
+  #spectrum .bands { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); margin-top: 4px; font-size: 11px; color: var(--muted); }
+  #spectrum .bands span { display: flex; justify-content: center; white-space: nowrap; }
   #sliders { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; margin: 16px 0 12px; padding-left: 40px; }
   #sliders svg { position: absolute; left: 40px; top: 26px; width: calc(100% - 40px); height: 200px; pointer-events: none; }
   #sliders .scale { position: absolute; left: 0; width: 32px; text-align: right; font-size: 13px; color: var(--muted); transform: translateY(-50%); }
@@ -111,8 +121,9 @@
   dialog .buttons { flex: 1 0 100%; display: flex; gap: 8px; margin-top: 8px; }
   dialog form { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
   [hidden] { display: none !important; }
-  @media (max-width: 640px) { .filter { grid-template-columns: 1fr 1fr; } .address, header:has(#bar:not([hidden])) :is(h1, #state) { display: none; } }
+  @media (max-width: 640px) { #spectrum .bands span:not(:nth-child(4n+2)) { visibility: hidden; } .filter { grid-template-columns: 1fr 1fr; } .address, header:has(#bar:not([hidden])) :is(h1, #state) { display: none; } }
 </style>
+<script>try { document.documentElement.dataset.theme = localStorage.getItem('theme') || ''; } catch (e) { /* Not allowed: as the system */ }</script>
 </head>
 <body>
 <header>
@@ -120,6 +131,7 @@
   <div id="bar" hidden><span role="status">Changes not saved yet</span><button id="undo">Undo all</button><button id="save" class="primary">Save</button></div>
   <span id="state">Not connected</span>
   <button id="connect" class="primary">Connect</button>
+  <button id="theme"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"></svg></button>
 </header>
 <main>
   <p id="message" role="alert"></p>
@@ -149,13 +161,14 @@
       <h2 id="playing">Nothing connected</h2>
       <dl id="now">
         <div><dt>Volume</dt><dd id="volume"></dd></div>
-        <div><dt>Leveller now</dt><dd id="gain"></dd></div>
-        <div id="gainbox" hidden><dt>Last 30 seconds</dt><dd id="gaingraph"></dd></div>
+        <div><dt id="gainlabel"></dt><dd id="leveled"><span id="gain"></span><span id="gainbox" hidden><span id="gaingraph"></span><span id="gainends"><span>louder</span><span>quieter</span></span></span></dd></div>
         <div id="loadbox"><dt>Processor load</dt><dd id="load"></dd></div>
       </dl>
-      <fieldset id="presets"></fieldset>
+      <p id="presetlabel">Preset you hear and adjust now</p>
+      <fieldset id="presets" aria-labelledby="presetlabel"></fieldset>
       <div class="title" style="margin-top:12px">
-        <p id="presethint" style="flex:1;margin:0"></p>
+        <p id="presethint" style="flex:1 1 300px;margin:0"></p>
+        <button id="usefor"></button>
         <button id="add">Add preset</button>
         <button id="rename">Rename</button>
         <button id="removepreset">Remove</button>
@@ -168,19 +181,18 @@
         <button id="factory" aria-label="Defaults for the equalizer">Defaults</button>
       </div>
       <p id="flathint">Flat leaves the sound as it is. Choose another preset to change the sound.</p>
-      <fieldset id="mode" aria-label="Equalizer controls">
-        <label><input type="radio" name="mode" value="1"> Sliders</label><label><input type="radio" name="mode" value="0"> Advanced</label>
-      </fieldset>
+      <div id="spectrum"></div>
       <div id="simple">
         <div id="sliders"></div>
         <div class="title"><p id="room" style="flex:1;margin:0"></p><button id="zero">All to 0</button></div>
       </div>
-      <div id="plot"></div>
-      <fieldset id="eq">
-        <div id="filters"></div>
-        <div class="controls" id="preamp"></div>
-      </fieldset>
       <div class="controls" id="voice"></div>
+      <details id="extra">
+        <summary id="extratitle"></summary>
+        <p style="margin:12px 0 0">Up to four filters that add to the sliders, for precise changes such as a single booming bass note. The curve is everything together: sliders, filters and voice boost.</p>
+        <div id="plot"></div>
+        <div id="filters"></div>
+      </details>
     </section>
 
     <section>
@@ -257,8 +269,8 @@ async function pump() {
         waiting = text => {
           let answer;
           try { answer = JSON.parse(text); } catch (e) { abandon(e); return; }
-          const wanted = { '@get': 'settings', '@status': 'status' }[q.command];
-          if (wanted ? answer.t !== wanted : answer.t !== 'ok' && answer.t !== 'error') return; // Late, from before connecting
+          const wanted = { '@get': ['settings'], '@status': ['status'], '@spectrum': ['spectrum'] }[q.command] || ['ok', 'error'];
+          if (!wanted.includes(answer.t)) return; // Late, from before connecting
           done(); resolve(answer);
         };
         abandon = error => { done(); reject(error); };
@@ -315,9 +327,11 @@ async function connect(p) {
     $('intro').hidden = true;
     $('settings').hidden = false;
     poll();
+    pollSpectrum();
   } catch (e) {
     const busy = e.name === 'NetworkError' || e.name === 'InvalidStateError';
-    await disconnect(busy ? 'The port is in use. Close other programs that use it, then try again.'
+    await disconnect(e.name === 'Firmware' ? 'This page does not fit the firmware of this Audio Switch. Open the one on its own drive.'
+                          : busy ? 'The port is in use. Close other programs that use it, then try again.'
                           : 'The device did not answer. Check that it is the Audio Switch, with firmware that has the settings.');
   }
   $('connect').disabled = false;
@@ -378,6 +392,7 @@ function change(command, key) {
 
 async function reload() {
   settings = await send('@get');
+  if (!settings.slider_filters) throw Object.assign(new Error(), { name: 'Firmware' });
   const status = await send('@status');
   source = status.source || null;
   connecting = status.connecting;
@@ -407,6 +422,68 @@ async function poll() {
   }
 }
 
+// ---- Frequency bars: the sound as it is now, after the equalizer and leveller ----
+
+// Four bars per slider, right above it (src/audio/spectrum.h). dB, dB per second, and milliseconds
+const SPECTRUM = { bars: 20, top: -10, range: 60, every: 50, rise: 30, fall: 90, hold: 700, peakFall: 30 };
+let spectrum = [], spectrumTime = 0; // As last answered: a level in dB for each bar, or none while nothing plays
+
+async function pollSpectrum() {
+  const mine = writer; // Until this connection ends
+  drawSpectrum(mine);
+  while (writer === mine) {
+    const start = performance.now(), busy = sending;
+    if (!busy && !document.hidden) { // Changes go first
+      try { spectrum = (await send('@spectrum')).bars; spectrumTime = performance.now(); }
+      catch (e) { /* poll() reports it */ }
+    }
+    await new Promise(r => setTimeout(r, busy ? 10 : Math.max(0, SPECTRUM.every - (performance.now() - start))));
+  }
+}
+
+function drawSpectrum(mine) {
+  const f = settings.sliders;
+  const edge = i => { // Where bar i starts, in Hz: evenly spaced between the sliders
+    const position = i / 4 - .5, s = Math.max(0, Math.min(f.length - 2, Math.floor(position)));
+    return f[s] * Math.pow(f[s + 1] / f[s], position - s);
+  };
+  const round = (value, digits) => +value.toPrecision(digits), shortHz = v => round(v, 2) >= 1000 ? round(v, 2) / 1000 + 'k' : round(v, 2);
+  const { bars, top: loudest, range, rise, fall, hold, peakFall } = SPECTRUM;
+  const picture = svg('svg', { viewBox: `0 0 ${bars * 10} ${range}`, preserveAspectRatio: 'none', role: 'img', 'aria-label': 'The sound now, by frequency' });
+  picture.append(svg('title', {}, 'The sound now, after the equalizer and leveller, from low to high'));
+  const colours = svg('linearGradient', { id: 'levels', gradientUnits: 'userSpaceOnUse', x1: 0, x2: 0, y1: range, y2: 0 }); // By height, for all bars
+  colours.append(...[[0, '#1fae12'], [.4, '#4fd01f'], [.6, '#d3d422'], [.78, '#f0991c'], [1, '#e5391a']].map(([offset, colour]) => svg('stop', { offset, 'stop-color': colour })));
+  picture.append(colours);
+  // Levels here are relative to the top
+  const columns = Array.from({ length: bars }, (_, i) => {
+    const column = { level: -range, peak: -range, peakTime: 0, bar: svg('rect', { x: i * 10 + 1, width: 8, fill: 'url(#levels)' }),
+                     mark: svg('rect', { x: i * 10 + 1, width: 8, height: 1.7, fill: '#a9b0b7' }) };
+    const whole = svg('rect', { x: i * 10, width: 10, y: 0, height: range, fill: 'transparent' }); // To point at
+    whole.append(svg('title', {}, `${hz(round(edge(i), 3))} to ${hz(round(edge(i + 1), 3))}`));
+    picture.append(column.bar, column.mark, whole);
+    return column;
+  });
+  $('spectrum').replaceChildren(picture, el('div', { className: 'segments' }), ...[[`${loudest}`, 0], ['dB', 30], [`${loudest - range}`, 60], ['Hz', 77]].map(([text, top]) => {
+    const e = el('span', { className: 'scale', textContent: text.replace('-', '\u2212') }); e.style.top = top + 'px'; return e; }),
+    el('div', { className: 'bands' }, ...columns.map((_, i) => el('span', { textContent: shortHz(edge(i + .5)) }))));
+  let last = performance.now();
+  const draw = now => {
+    if (writer !== mine) return;
+    const seconds = Math.min(.1, Math.max(0, now - last) / 1000), current = now - spectrumTime < 400;
+    last = now;
+    columns.forEach((c, i) => {
+      const heard = Math.max(-range, Math.min(0, current && spectrum.length ? spectrum[i] - loudest : -range));
+      c.level = heard > c.level ? c.level + (heard - c.level) * Math.min(1, rise * seconds) : Math.max(heard, c.level - fall * seconds);
+      if (c.level >= c.peak) { c.peak = c.level; c.peakTime = now; }
+      else if (now - c.peakTime > hold) c.peak = Math.max(c.level, c.peak - peakFall * seconds);
+      c.bar.setAttribute('y', -c.level); c.bar.setAttribute('height', range + c.level);
+      c.mark.setAttribute('y', -c.peak); c.mark.setAttribute('visibility', c.peak > 1 - range ? 'visible' : 'hidden');
+    });
+    requestAnimationFrame(draw);
+  };
+  requestAnimationFrame(draw);
+}
+
 // ---- Page ----
 
 const db = tenths => (tenths > 0 ? '+' : tenths < 0 ? '\u2212' : '') + (Math.abs(tenths) / 10).toFixed(1) + ' dB';
@@ -430,6 +507,7 @@ let gains = []; // { time, gain }, gain null while nothing plays
 function showGainGraph(s) {
   const on = settings.presets[s.preset]?.leveller[0] === 1, now = performance.now(), { seconds, max, width, height } = GAIN_GRAPH;
   $('gainbox').hidden = !on;
+  $('gainlabel').textContent = on ? `Leveller, last ${seconds} seconds` : 'Leveller';
   if (!on) { gains = []; return; }
   gains.push({ time: now, gain: s.playing ? s.gain : null });
   gains = gains.filter(g => now - g.time <= seconds * 1000);
@@ -459,29 +537,24 @@ function showAll() {
   const own = settings.devices.find(d => d.address === source)?.preset ?? settings.default;
   $('presethint').textContent = !source ? 'You can adjust this preset now, and hear it when a device is connected.'
     : own === selected ? `${deviceName(source)} uses this preset.`
-    : `You hear this preset for now. ${deviceName(source)} switches to ${settings.presets[own].name} the next time it connects, as set in the Devices list.`;
+    : `${deviceName(source)} goes back to ${settings.presets[own].name} the next time it connects.`;
+  $('usefor').hidden = !source || own === selected;
+  $('usefor').textContent = `Use for ${source ? deviceName(source) : ''}`;
+  $('usefor').title = `Makes ${preset.name} the preset of this device, as in the Devices list`;
+  $('usefor').onclick = () => change(`@source ${source} ${selected}`).then(reload).then(() => $('presets').querySelector(':checked')?.focus(), () => {});
   $('eqtitle').textContent = 'Equalizer: ' + preset.name;
   $('rename').hidden = $('removepreset').hidden = $('factory').hidden = !editable;
-  $('factory').title = `Puts the name back to ${preset.first_name}, and the sliders, filters and voice boost to ${preset.built_in ? 'the built-in ' + settings.built_in[preset.built_in] : '0'}`;
+  $('factory').title = `Puts the name back to ${preset.first_name} and the sliders and voice boost to ${preset.built_in ? 'the built-in ' + settings.built_in[preset.built_in] : '0'}, and switches the extra filters off`;
   $('add').disabled = settings.presets.length >= settings.max_presets;
   $('add').title = $('add').disabled ? `There can be up to ${settings.max_presets} presets. Remove one first.` : '';
   $('flathint').hidden = editable;
-  $('eq').disabled = $('levellerset').disabled = !editable;
-  const simple = editable && preset.mode === 1;
-  $('mode').hidden = !editable;
-  $('simple').hidden = !simple;
-  $('eq').hidden = !editable || simple;
-  $('plot').hidden = simple;
-  for (const input of document.getElementsByName('mode')) {
-    input.checked = +input.value === preset.mode;
-    input.onchange = () => { preset.mode = +input.value; change(`@mode ${selected} ${preset.mode}`, 'mode' + selected); showAll(); $('mode').querySelector(':checked').focus(); };
-  }
+  $('levellerset').disabled = !editable;
+  $('simple').hidden = $('extra').hidden = !editable;
   showSliders(preset);
   showFilters(preset);
   showLeveller(preset);
   showDevices();
   if (document.activeElement !== $('btname')) $('btname').value = settings.bluetooth_name;
-  drawCurve();
 }
 
 function askRemoveDevice(d, shown) {
@@ -566,6 +639,8 @@ function control({ label, hint, min, max, step = 1, scale = 1, unit, value, from
 
 const SLIDER_HINTS = { 60: 'Bass', 250: 'Low mids', 1000: 'Mids', 3000: 'High mids', 10000: 'Treble' };
 
+let showTotal = () => {}; // After any change of the preset in the equalizer
+
 function showSliders(preset) {
   const box = $('sliders'), count = settings.sliders.length;
   const line = svg('path', { fill: 'none', stroke: 'var(--accent)', 'stroke-width': 1.5, 'vector-effect': 'non-scaling-stroke' });
@@ -573,15 +648,14 @@ function showSliders(preset) {
   const zero = svg('line', { x1: 0, x2: 100, y1: 100, y2: 100, stroke: 'var(--line)', 'stroke-width': 1, 'vector-effect': 'non-scaling-stroke' });
   const picture = svg('svg', { viewBox: '0 0 100 200', preserveAspectRatio: 'none', 'aria-hidden': true });
   picture.append(area, zero, line);
-  const draw = () => {
+  const draw = showTotal = () => {
     const points = preset.sliders.map((gain, i) => `${(i + .5) * 100 / count} ${100 - gain / 120 * 93}`); // 93: the thumb's travel
     line.setAttribute('d', 'M' + points.join('L'));
     area.setAttribute('d', `M${50 / count} 200L${points.join('L')}L${100 - 50 / count} 200Z`);
-    // As settings::store::room_for() does
-    const gains = [...preset.sliders, preset.voice];
-    const room = Math.max(0, ...settings.overlap.map(row => Math.ceil(row.reduce((sum, part, i) => sum + part * gains[i], 0) / 100)));
+    const room = Math.max(0, Math.ceil(highestDb() * 10 - .05));
     $('room').textContent = preset.leveller[0] ? 'The leveller keeps loud sound within limits.'
-      : room ? `Overall level lowered by ${(room / 10).toFixed(1)} dB, so raised sliders don't distort.` : 'Double-click a slider to set it to 0.';
+      : room ? `Overall level lowered by ${(room / 10).toFixed(1)} dB, so what you raise doesn't distort.` : 'Double-click a slider to set it to 0.';
+    drawCurve();
   };
   box.replaceChildren(picture, ...[['+12', 33], ['0 dB', 126], ['\u221212', 219]].map(([text, top]) => { const e = el('span', { className: 'scale', textContent: text }); e.style.top = top + 'px'; return e; }),
     ...settings.sliders.map((s, i) => {
@@ -612,7 +686,7 @@ const roundFrequency = f => { const s = f < 100 ? 1 : f < 1000 ? 5 : f < 10000 ?
 
 function showFilters(preset) {
   $('filters').replaceChildren(...preset.bands.map((band, i) => {
-    const update = () => { change(`@band ${selected} ${i} ${band.join(' ')}`, `band${selected}.${i}`); drawCurve(); };
+    const update = () => { change(`@band ${selected} ${i} ${band.join(' ')}`, `band${selected}.${i}`); showTotal(); };
     const type = el('select');
     type.append(...TYPES.map((t, n) => el('option', { value: n, textContent: t, selected: n === band[0] })));
     type.setAttribute('aria-label', `Filter ${i + 1} type`);
@@ -625,9 +699,6 @@ function showFilters(preset) {
       control({ label: 'Gain', min: -120, max: 120, step: 5, scale: 10, unit: 'dB', value: band[2], disabled: off || band[0] === HIGH_PASS }, v => { band[2] = v; update(); }),
       control({ label: 'Narrowness (Q)', min: 30, max: 1000, step: 10, scale: 100, unit: '', value: band[3], disabled: off }, v => { band[3] = v; update(); }));
   }));
-  $('preamp').replaceChildren(control({ label: 'Overall level', min: -240, max: 120, step: 5, scale: 10, unit: 'dB', value: preset.preamp,
-    hint: 'Without the leveller, lower this by as much as the largest boost, so loud sound has room.' },
-    v => { preset.preamp = v; change(`@preamp ${selected} ${v}`, 'preamp' + selected); drawCurve(); }));
 }
 
 function showLeveller(preset) {
@@ -712,7 +783,19 @@ function bandDb([type, frequency, gain, q], f) {
 const PLOT = { width: 848, height: 240, left: 44, right: 12, top: 10, bottom: 24, max: 18 };
 const plotX = f => PLOT.left + (PLOT.width - PLOT.left - PLOT.right) * Math.log(f / 20) / Math.log(1000);
 const plotY = d => PLOT.top + (PLOT.height - PLOT.top - PLOT.bottom) * (PLOT.max - Math.max(-PLOT.max, Math.min(PLOT.max, d))) / (2 * PLOT.max);
-const totalDb = f => { const p = settings.presets[selected]; return p.preamp / 10 + p.bands.reduce((sum, b) => sum + bandDb(b, f), 0); };
+
+// All that changes the sound of a preset, as filters. At its full strength the voice boost is a peak around 2 kHz
+const allBands = ({ bands, sliders, voice }) => [...bands, ...settings.slider_filters.map(([type, frequency, q], i) => [type, frequency, sliders[i], q]),
+  [PEAK, 2000, voice, 80 / Math.pow(10, voice / 400)]].filter(isUsed);
+const isUsed = ([type, , gain]) => type !== OFF && (gain !== 0 || type === HIGH_PASS);
+const totalDb = f => allBands(settings.presets[selected]).reduce((sum, b) => sum + bandDb(b, f), 0);
+
+function highestDb() { // As dsp::highest_gain_db() does
+  const warp = f => Math.tan(Math.PI * Math.min(f, 44100 * .45) / 44100);
+  const peak = ([type, f, gain]) => Math.atan(warp(f) * Math.pow(10, (type === LOW_SHELF ? -gain : type === HIGH_SHELF ? gain : 0) / 800)) * 44100 / Math.PI;
+  const points = allBands(settings.presets[selected]).map(peak).map(f => Math.max(20, Math.min(44100 * .45, f)));
+  return Math.max(...[20, 60, 250, 1000, 3000, 10000, 44100 * .45, ...points].map(totalDb));
+}
 
 function svg(tag, attributes, text) {
   const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
@@ -722,7 +805,9 @@ function svg(tag, attributes, text) {
 }
 
 function drawCurve() {
-  const s = svg('svg', { viewBox: `0 0 ${PLOT.width} ${PLOT.height}`, role: 'img', 'aria-label': 'Frequency response of this preset. The filters below list the same settings as numbers.' });
+  const used = settings.presets[selected].bands.filter(isUsed).length;
+  $('extratitle').textContent = `Extra filters (${used || 'none'} in use)`;
+  const s = svg('svg', { viewBox: `0 0 ${PLOT.width} ${PLOT.height}`, role: 'img', 'aria-label': 'Frequency response of this preset: sliders, extra filters and voice boost together' });
   for (const d of [-12, -6, 0, 6, 12]) {
     s.append(svg('line', { x1: PLOT.left, x2: PLOT.width - PLOT.right, y1: plotY(d), y2: plotY(d), stroke: d ? 'var(--grid)' : 'var(--muted)', 'stroke-width': 1 }),
              svg('text', { x: PLOT.left - 8, y: plotY(d) + 4, 'text-anchor': 'end' }, d > 0 ? '+' + d : d < 0 ? '\u2212' + -d : '0 dB'));
@@ -754,6 +839,27 @@ function drawCurve() {
   s.onpointerleave = () => { cross.setAttribute('visibility', 'hidden'); dot.setAttribute('visibility', 'hidden'); tip.hidden = true; };
   $('plot').replaceChildren(s, tip);
 }
+
+// ---- Light or dark ----
+
+const systemDark = matchMedia('(prefers-color-scheme: dark)');
+const isDark = () => (document.documentElement.dataset.theme || (systemDark.matches ? 'dark' : 'light')) === 'dark';
+
+function showTheme() { // The button shows what it switches to: a sun or a moon
+  $('theme').title = isDark() ? 'Light mode' : 'Dark mode';
+  $('theme').setAttribute('aria-label', 'Switch to ' + $('theme').title.toLowerCase());
+  $('theme').firstChild.replaceChildren(svg('path', { d: isDark()
+    ? 'M10 6.3a3.7 3.7 0 1 0 0 7.4a3.7 3.7 0 1 0 0-7.4M10 1.5v1.7M10 16.8v1.7M1.5 10h1.7M16.8 10h1.7M4 4l1.2 1.2M14.8 14.8L16 16M4 16l1.2-1.2M14.8 5.2L16 4'
+    : 'M17 11.8A7.3 7.3 0 0 1 8.2 3a7.3 7.3 0 1 0 8.8 8.8z' }));
+}
+$('theme').onclick = () => {
+  const wanted = isDark() ? 'light' : 'dark', chosen = wanted === (systemDark.matches ? 'dark' : 'light') ? '' : wanted; // Same as the system: follow it again
+  document.documentElement.dataset.theme = chosen;
+  try { if (chosen) localStorage.setItem('theme', chosen); else localStorage.removeItem('theme'); } catch (e) { /* Only until the page closes */ }
+  showTheme();
+};
+systemDark.onchange = showTheme;
+showTheme();
 
 // ---- Buttons ----
 

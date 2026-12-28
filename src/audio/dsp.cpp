@@ -1,7 +1,9 @@
 #include "dsp.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <iterator>
 
 #if PICO_ON_DEVICE
     #include "pico.h"
@@ -95,6 +97,65 @@ namespace dsp
         {
             return (int32_t)(((int64_t)value * factor) >> 16);
         }
+    }
+
+    ////////////////////////////////////////////////////////////////////////////////////////////////
+    // Response
+    //
+
+    // In single precision and without trigonometry in the inner loop: it runs each time a slider moves
+    float highest_gain_db(const preset& p)
+    {
+        constexpr float RATE = 44100;
+        const auto warped = [](float frequency) {
+            const float t = std::tan((float)PI * std::min(frequency, RATE * 0.45f) / RATE);
+            return t * t;
+        };
+
+        // At its full strength the voice boost is a peak around its frequency
+        std::array<band, MAX_BANDS + 1> bands;
+        size_t num_bands = std::min(p.num_bands, MAX_BANDS);
+        std::copy(p.bands, p.bands + num_bands, bands.begin());
+        if (p.voice_db > 0)
+            bands[num_bands++] = { band_type::peak, (float)VOICE_HZ, p.voice_db, (float)VOICE_Q * std::pow(10.0f, -p.voice_db / 40) };
+
+        constexpr float FIXED[] = { 20, 60, 250, 1000, 3000, 10000, 20000 };
+        std::array<float, std::size(FIXED) + MAX_BANDS + 1> power;
+        std::array<float, std::size(FIXED) + MAX_BANDS + 1> points;
+        const size_t num_points = std::size(FIXED) + num_bands;
+        for (size_t i = 0; i < num_points; i++)
+        {
+            power[i] = 1;
+            if (i < std::size(FIXED))
+            {
+                points[i] = warped(FIXED[i]);
+                continue;
+            }
+            const band& b = bands[i - std::size(FIXED)];
+            const float a = std::pow(10.0f, b.gain_db / 40);
+            const float peak = warped(b.frequency_hz) * (b.type == band_type::low_shelf ? 1 / a : b.type == band_type::high_shelf ? a : 1); // A sharp shelf has it beside its frequency
+            points[i] = std::clamp(peak, points[0], points[std::size(FIXED) - 1]); // Not beyond what can be heard
+        }
+
+        for (size_t i = 0; i < num_bands; i++)
+        {
+            const band& b = bands[i];
+            const float centre = 1 / warped(b.frequency_hz), a = std::pow(10.0f, b.gain_db / 40), width = 1 / (b.q * b.q);
+            for (size_t j = 0; j < num_points; j++)
+            {
+                // The square of the analog prototype's response; x is the square of the frequency relative to the band's
+                const float x = points[j] * centre;
+                const auto part = [x](float c0, float c2, float c1_squared) { return (c0 - c2 * x) * (c0 - c2 * x) + c1_squared * x; };
+                switch (b.type)
+                {
+                    case band_type::peak:       power[j] *= part(1, 1, a * a * width) / part(1, 1, width / (a * a)); break;
+                    case band_type::low_shelf:  power[j] *= a * a * part(a, 1, a * width) / part(1, a, a * width); break;
+                    case band_type::high_shelf: power[j] *= a * a * part(1, a, a * width) / part(a, 1, a * width); break;
+                    case band_type::high_pass:  power[j] *= x * x / part(1, 1, width); break;
+                }
+            }
+        }
+        return 10 * std::log10(std::max(1.0f, *std::max_element(power.begin(), power.begin() + num_points)));
     }
 
     ////////////////////////////////////////////////////////////////////////////////////////////////

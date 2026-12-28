@@ -15,6 +15,7 @@
 ///
 ///   @get                                    all settings, and the paired devices
 ///   @status                                 what is playing now
+///   @spectrum                               the frequency bars; answered on core 0 (main.cpp), not here
 ///   @use <preset>                           listen to a preset for now, until a source connects; changes no settings
 ///   @default <preset>                       preset for sources not seen before
 ///   @source <address> <preset>              preset for a source, from the next time it connects
@@ -24,14 +25,12 @@
 ///   @disconnect                             disconnect the connected source, without reconnecting by itself
 ///   @prefer <address>                       the paired device to reconnect to by itself, or "none"; from @save on
 ///   @bluetooth <name>                       the name other devices see, or the built-in one without <name>
-///   @mode <preset> <0 or 1>                 what the equalizer uses: 0 the filters (@preamp, @band), 1 the sliders
 ///   @slider <preset> <slider> <gain>
-///   @preamp <preset> <gain>
-///   @band <preset> <band> <type> <frequency> <gain> <q>    type: 0 off, 1 peak, 2 low shelf, 3 high shelf, 4 high-pass
-///   @voice <preset> <gain>                  voice boost, 0 or more; works with the filters and with the sliders
+///   @band <preset> <band> <type> <frequency> <gain> <q>    extra filter, added to the sliders. Type: 0 off, 1 peak, 2 low shelf, 3 high shelf, 4 high-pass
+///   @voice <preset> <gain>                  voice boost, 0 or more
 ///   @leveller <preset> <on> <threshold> <ratio> <boost> <gate> <attack ms> <release ms>
 ///   @name <preset> <name>
-///   @factory <preset>                       name and equalizer (filters, @preamp, sliders) back to what it was added as
+///   @factory <preset>                       name and equalizer (sliders, filters, voice boost) back to what it was added as
 ///   @add <built-in> <name>                  add a preset, starting as this built-in one (0: flat)
 ///   @copy <preset> <name>                   add a preset, starting as this one is now
 ///   @remove <preset>                        whatever used it goes back to Flat; later presets move down by one
@@ -44,7 +43,6 @@ namespace settings
     constexpr size_t NUM_BUILT_IN = 4;
     constexpr size_t NUM_BANDS = 4; // Up to 10% of core 1 each, when sharp
     constexpr size_t NUM_SOURCES = 8;
-    static_assert(NUM_BANDS <= dsp::MAX_BANDS);
 
     /// The sliders' bands. The outer ones are shelves, so they also cover everything beyond them.
     struct slider
@@ -62,31 +60,20 @@ namespace settings
         { dsp::band_type::high_shelf, 10000, 7000, 70 },
     };
     constexpr size_t NUM_SLIDERS = sizeof(SLIDERS) / sizeof(SLIDERS[0]);
-    static_assert(NUM_SLIDERS <= dsp::MAX_BANDS);
-
-    /// How much of each slider's gain, and of the voice boost's, last (columns) reaches the others' frequencies (rows),
-    /// in percent. Calculated from the filters above and in dsp.cpp; used to lower the level when sliders are raised, so
-    /// that loud sound has room.
-    constexpr int16_t GAIN_OVERLAP[NUM_SLIDERS + 1][NUM_SLIDERS + 1] = {
-        { 91, 12, 1, 0, 0, 0 },
-        { 4, 100, 13, 1, 0, 5 },
-        { 0, 13, 100, 22, 0, 57 },
-        { 0, 1, 22, 100, 3, 80 },
-        { 0, 0, 2, 13, 85, 9 },
-        { 0, 3, 47, 73, 1, 100 },
-    };
+    static_assert(NUM_SLIDERS + NUM_BANDS <= dsp::MAX_BANDS);
 
     /// A built-in preset (board.h)
     struct factory_preset
     {
-        dsp::preset sound;
-        bool use_sliders;
+        const char* name;
         float sliders[NUM_SLIDERS]; // dB
+        dsp::leveller_settings leveller;
+        float voice_db = 0;
     };
 
-    // Stored in flash as they are: only fixed-size members, no padding. Change VERSION with the layout, and convert
-    // the previous one in store::load()
-    constexpr uint16_t VERSION = 5;
+    // Stored in flash as they are: only fixed-size members, no padding. Change VERSION with the layout: stored
+    // settings of another version aren't used
+    constexpr uint16_t VERSION = 6;
     constexpr size_t MAX_SLIDERS = 9; // Room for more later
     static_assert(NUM_SLIDERS <= MAX_SLIDERS);
 
@@ -103,12 +90,10 @@ namespace settings
         char name[12];        // Zero-terminated
         char first_name[12];  // As it was added
         int16_t built_in;     // The one it started as
-        int16_t preamp;       // Tenths of a dB
-        band bands[NUM_BANDS];
+        band bands[NUM_BANDS]; // Extra filters
         int16_t leveller[7];  // On, threshold, ratio, boost, gate (tenths), attack ms, release ms
-        int16_t use_sliders;  // 0: preamp and bands, 1: sliders
         int16_t sliders[MAX_SLIDERS]; // Tenths of a dB
-        int16_t voice;        // Tenths of a dB. Was a spare slider before, always 0
+        int16_t voice;        // Tenths of a dB
     };
 
     struct source
@@ -127,7 +112,7 @@ namespace settings
         preset presets[MAX_PRESETS]; // All zeros after the last one
         source sources[NUM_SOURCES]; // Most recently added first
     };
-    static_assert(sizeof(data) == 6 + MAX_PRESETS * (2 * 12 + 2 + 2 + NUM_BANDS * 8 + 14 + 2 + MAX_SLIDERS * 2 + 2) + NUM_SOURCES * 24);
+    static_assert(sizeof(data) == 6 + MAX_PRESETS * (2 * 12 + 2 + NUM_BANDS * 8 + 14 + MAX_SLIDERS * 2 + 2) + NUM_SOURCES * 24);
 
     constexpr size_t BLUETOOTH_NAME_SIZE = 25; // With the 0 at the end
 
@@ -169,7 +154,7 @@ namespace settings
         /// Start from the built-in presets (NUM_BUILT_IN of them; the first must be flat).
         explicit store(const factory_preset* factory);
 
-        /// Use data read from flash, also from the previous version. Returns false, changing nothing, if it isn't valid.
+        /// Use data read from flash. Returns false, changing nothing, if it isn't valid or from another version.
         bool load(const void* stored, size_t size);
         const data& current() const { return current_; }
         const data& saved() const { return saved_; }
@@ -201,10 +186,8 @@ namespace settings
         static void remove(data& from, const uint8_t* address);
         static preset from_factory(const factory_preset& f);
         static bool is_valid(const preset& p);
-        void convert(const struct data_v4& old, data& to) const;
         void remove_preset(size_t index);
         void keep_active(const uint8_t* source);
-        static int16_t room_for(const preset& p);
         size_t write_settings(const live_status& status, char* reply, size_t size) const;
 
         const factory_preset* factory_;

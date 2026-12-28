@@ -2,15 +2,18 @@
 //
 // Core 1 runs the Bluetooth stack (A2DP sink) and the I2S audio output (bt::main()).
 // Core 0 runs everything else: speaker power, button, LED, and USB (settings page, debug console). The cores exchange
-// data only through bt's queues.
+// data only through queues: bt's, and audio_out's for the frequency bars.
 
 #include <cstdio>
+#include <cstring>
 
 #include "pico/stdlib.h"
 #include "pico/multicore.h"
 
 #include "board.h"
+#include "audio/audio_out.h"
 #include "audio/dsp.h"
+#include "audio/spectrum.h"
 #include "bt/bt.h"
 #include "button.h"
 #include "globals.h"
@@ -47,6 +50,17 @@ bool g_discoverable = false;         // New devices can pair (nothing paired yet
 bool g_bootsel_pressed = false;      // BOOTSEL button state, read on core 1 (bt::event_type::bootsel)
 bool g_audio_heard = false;          // An audio_signal event has arrived since boot
 uint32_t g_last_audio_signal_ms = 0;
+
+// Frequency bars for the settings page: worked out only while it keeps asking for them
+constexpr uint32_t SPECTRUM_WANTED_MS = 500;  // After the last time it asked
+constexpr uint32_t SPECTRUM_CURRENT_MS = 200; // Older bars are from before the sound stopped
+int32_t g_spectrum_work[2 * spectrum::NUM_FRAMES];
+int8_t g_spectrum_db[spectrum::NUM_BARS];
+bool g_spectrum_valid = false;
+uint32_t g_spectrum_ms = 0;                   // When g_spectrum_db was worked out
+bool g_spectrum_wanted = false;
+uint32_t g_spectrum_wanted_ms = 0;
+bool g_spectrum_capturing = false;            // g_spectrum_work belongs to core 1
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 // Helpers
@@ -189,6 +203,9 @@ static void run_benchmark()
         { "+ voice boost", 0, 0, { }, { true, -35, 3, 10, -65, 5, 300 }, 6 },
         { "+ 5 sliders and voice boost", 0, 5, { { t::low_shelf, 110, 3, 0.7f }, { t::peak, 250, 3, 0.7f }, { t::peak, 1000, 3, 0.7f }, { t::peak, 3000, 3, 0.7f }, { t::high_shelf, 7000, 3, 0.7f } },
           { true, -35, 3, 10, -65, 5, 300 }, 6 },
+        { "+ 5 sliders, 4 sharp peaks and voice boost", 0, 9, { { t::peak, 60, 3, 8 }, { t::peak, 250, 3, 8 }, { t::peak, 1000, 3, 8 }, { t::peak, 3000, 3, 8 },
+            { t::low_shelf, 110, 3, 0.7f }, { t::peak, 250, 3, 0.7f }, { t::peak, 1000, 3, 0.7f }, { t::peak, 3000, 3, 0.7f }, { t::high_shelf, 7000, 3, 0.7f } },
+          { true, -35, 3, 10, -65, 5, 300 }, 6 },
         { "+ 4 sharp peaks and voice boost", 0, 4, { { t::peak, 60, 3, 8 }, { t::peak, 250, 3, 8 }, { t::peak, 1000, 3, 8 }, { t::peak, 3000, 3, 8 } },
           { true, -35, 3, 10, -65, 5, 300 }, 6 },
     };
@@ -208,6 +225,15 @@ static void run_benchmark()
         }
         printf("benchmark: %s: %lu us\n", p.name, (unsigned long)(total_us / 100));
     }
+
+    static int32_t work[2 * spectrum::NUM_FRAMES];
+    int8_t bars[spectrum::NUM_BARS];
+    for (size_t i = 0; i < spectrum::NUM_FRAMES; i++)
+        work[spectrum::NUM_FRAMES + i] = (int32_t)(i * 7919 * 104729);
+    spectrum::analyse(work, 44100, bars); // The first time also makes its tables
+    const uint32_t start = time_us_32();
+    spectrum::analyse(work, 44100, bars);
+    printf("benchmark: frequency bars, on core 0: %lu us\n", (unsigned long)(time_us_32() - start));
 }
 
 // Debug builds only: single-key commands typed into the console (USB serial or UART, see DEBUG_STDIO).
@@ -264,9 +290,47 @@ static void console_key(int c)
 }
 #endif
 
+static void spectrum_task(uint32_t now)
+{
+    static_assert(spectrum::NUM_FRAMES % audio_out::CAPTURE_STEP == 0);
+    uint32_t sample_rate;
+    if (g_spectrum_capturing && audio_out::capture_done(&sample_rate))
+    {
+        g_spectrum_capturing = false;
+        spectrum::analyse(g_spectrum_work, sample_rate, g_spectrum_db);
+        g_spectrum_valid = true;
+        g_spectrum_ms = now;
+    }
+
+    if (now - g_spectrum_ms >= SPECTRUM_CURRENT_MS)
+        g_spectrum_valid = false;
+    if (now - g_spectrum_wanted_ms >= SPECTRUM_WANTED_MS)
+        g_spectrum_wanted = false;
+
+    if (g_spectrum_wanted && !g_spectrum_capturing)
+    {
+        g_spectrum_capturing = true;
+        audio_out::start_capture((uint32_t*)g_spectrum_work + spectrum::NUM_FRAMES, spectrum::NUM_FRAMES);
+    }
+}
+
+// Answers @spectrum: the level of each bar in dB, or an empty list while nothing plays
+static void send_spectrum(uint32_t now)
+{
+    g_spectrum_wanted = true;
+    g_spectrum_wanted_ms = now;
+
+    char reply[40 + 4 * spectrum::NUM_BARS];
+    int length = snprintf(reply, sizeof(reply), "@{\"t\":\"spectrum\",\"bars\":[");
+    for (size_t i = 0; g_spectrum_valid && i < spectrum::NUM_BARS; i++)
+        length += snprintf(reply + length, sizeof(reply) - length, "%s%d", i == 0 ? "" : ",", g_spectrum_db[i]);
+    snprintf(reply + length, sizeof(reply) - length, "]}\n");
+    stdio_put_string(reply, -1, false, true);
+}
+
 // Input over USB: commands from the settings page, which are lines starting with '@' (settings.h), and in debug
 // builds also single keys. Replies are sent in one piece, so log output can't end up inside them.
-static void console_task()
+static void console_task(uint32_t now)
 {
     static char line[bt::SETTINGS_LINE_SIZE];
     static size_t length = 0; // 0: not in a command
@@ -289,7 +353,10 @@ static void console_task()
         {
             line[length] = '\0';
             length = 0;
-            bt::request_settings(line);
+            if (strcmp(line, "@spectrum") == 0)
+                send_spectrum(now);
+            else
+                bt::request_settings(line);
         }
         else if (length < sizeof(line) - 1)
         {
@@ -339,6 +406,7 @@ int main()
     gpio_pull_up(PIN_BUTTON);
 
     bt::init(); // Queues, before core 1 can use them
+    audio_out::init_capture();
     multicore_launch_core1(main_core1);
 
     while (true)
@@ -348,7 +416,8 @@ int main()
         button_task(now);
         power_task(now);
         led_task(now);
-        console_task();
+        spectrum_task(now);
+        console_task(now);
         sleep_ms(LOOP_PERIOD_MS);
     }
 

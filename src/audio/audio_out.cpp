@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "pico/stdlib.h"
+#include "pico/util/queue.h"
 #include "hardware/clocks.h"
 #include "hardware/dma.h"
 #include "hardware/irq.h"
@@ -65,6 +66,18 @@ namespace audio_out
         int16_t g_signal_threshold = 0;
         uint32_t g_last_signal_ms = 0;
         dsp::processor g_dsp;
+
+        // Copying audio for core 0. The queues hand the buffer over: to core 1, and back with the sample rate
+        struct capture
+        {
+            uint32_t* frames;
+            size_t count;
+        };
+        queue_t g_capture_requests;
+        queue_t g_captures_done;
+        capture g_capture = { };       // In progress, or no frames
+        size_t g_capture_position = 0;
+
         #ifdef USE_DEBUG_CONSOLE
             uint32_t g_fill_count = 0;
             uint64_t g_fill_total_us = 0;
@@ -135,6 +148,24 @@ namespace audio_out
                 samples[i] = (int16_t)((samples[i] * g_gain_q15) >> 15);
         }
 
+        void copy_for_capture(const uint32_t* frames)
+        {
+            static_assert(CAPTURE_STEP == FRAMES_PER_BUFFER);
+            if (g_capture.frames == nullptr)
+            {
+                if (!queue_try_remove(&g_capture_requests, &g_capture))
+                    return;
+                g_capture_position = 0;
+            }
+            memcpy(g_capture.frames + g_capture_position, frames, CAPTURE_STEP * sizeof(*frames));
+            g_capture_position += CAPTURE_STEP;
+            if (g_capture_position >= g_capture.count)
+            {
+                g_capture.frames = nullptr;
+                queue_try_add(&g_captures_done, &g_sample_rate); // Never full: core 0 takes one before asking for another
+            }
+        }
+
         void fill_buffers()
         {
             while (g_streaming && g_playback != nullptr && g_filled < NUM_BUFFERS)
@@ -148,6 +179,7 @@ namespace audio_out
                 g_playback(samples, FRAMES_PER_BUFFER, nullptr);
                 measure(samples, FRAMES_PER_BUFFER * 2);
                 g_dsp.process(samples, FRAMES_PER_BUFFER);
+                copy_for_capture(g_buffers[g_fill_index]);
                 apply_volume(samples, FRAMES_PER_BUFFER * 2);
 
                 #ifdef USE_DEBUG_CONSOLE
@@ -200,6 +232,7 @@ namespace audio_out
         void sink_start_stream()
         {
             dbg_print("audio_out: start stream\n");
+            g_capture_position = 0; // No mix of old and new audio
             g_streaming = true;
             fill_buffers(); // Queue audio now rather than after the next silence buffer
         }
@@ -303,6 +336,23 @@ namespace audio_out
     float leveller_gain_db()
     {
         return g_dsp.gain_db();
+    }
+
+    void init_capture()
+    {
+        queue_init(&g_capture_requests, sizeof(capture), 1);
+        queue_init(&g_captures_done, sizeof(uint32_t), 1);
+    }
+
+    void start_capture(uint32_t* frames, size_t count)
+    {
+        const capture wanted = { frames, count };
+        queue_try_add(&g_capture_requests, &wanted);
+    }
+
+    bool capture_done(uint32_t* sample_rate)
+    {
+        return queue_try_remove(&g_captures_done, sample_rate);
     }
 
     #ifdef USE_DEBUG_CONSOLE

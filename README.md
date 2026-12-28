@@ -116,7 +116,7 @@ The settings page changes the sound over the Pico's USB port: an equalizer, and 
 1. Connect the Pico's USB port to the computer. A small read-only drive named **AUDIOSWITCH** appears.
 2. Open **audio-switch.html** on that drive, press **Connect** and choose the Audio Switch (it may be listed as "USB Serial Device"). If another browser opens, use "Open with" and choose Chrome or Edge.
 3. Choose a preset to listen to and adjust it. Changes are heard at once.
-4. For the equalizer, use the five **Sliders**, or **Advanced** for four filters with their own frequency and width. Each preset remembers both. **Voice boost** works with either: it raises the speech range of what both speakers share, which in films is mostly the voices.
+4. For the equalizer, use the five sliders. **Voice boost** raises the speech range of what both speakers share, which in films is mostly the voices. **Extra filters** adds up to four filters with their own frequency and width, for precise changes. The moving bars show the sound as it plays now, after the equalizer and leveller.
 5. In the **Devices** list, choose which preset each device uses when it connects. The preset buttons only change what you hear now, until a device connects.
 6. Press **Save** to keep them after a restart. Saving can interrupt the sound briefly.
 
@@ -146,11 +146,11 @@ Only one program can use the port at a time. If connecting fails, close other pr
 |:---|:---|
 |`src/main.cpp`|Core 0: speaker power, button, LED, USB (settings page, debug console)|
 |`src/bt/`|Core 1: BTstack A2DP sink and AVRCP (`bt.cpp`), BTstack configuration|
-|`src/audio/`|I2S output: PIO program and DMA-driven BTstack audio sink; equalizer, leveller and limiter (`dsp.*`)|
+|`src/audio/`|I2S output: PIO program and DMA-driven BTstack audio sink; equalizer, leveller and limiter (`dsp.*`); frequency bars (`spectrum.*`)|
 |`src/settings.*`|Sound settings and the settings page's commands|
 |`src/usb.cpp`, `src/usb_drive.*`|USB: serial port, and the read-only drive with the settings page|
 |`src/device_names.*`|Names of the paired devices|
-|`src/power_ctrl.*`, `src/button.*`, `src/settings.*`, `src/device_names.*`, `src/usb_drive.*`, `src/audio/dsp.*`|Pure logic, host-tested|
+|`src/power_ctrl.*`, `src/button.*`, `src/settings.*`, `src/device_names.*`, `src/usb_drive.*`, `src/audio/dsp.*`, `src/audio/spectrum.*`|Pure logic, host-tested|
 |`src/board.h`|Pins and tunables (off delay, silence threshold, default volume, built-in sound presets)|
 |`web/audio-switch.html`|Settings page, built into the firmware|
 |`tests/`|Host unit tests (`sh tests/run_tests.sh` in WSL)|

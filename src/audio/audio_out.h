@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 #include "btstack_audio.h"
@@ -7,7 +8,8 @@
 #include "audio/dsp.h"
 
 /// @brief Audio output: 16-bit stereo I2S from a PIO state machine fed by DMA, exposed to BTstack as its
-/// btstack_audio_sink_t. Core 1 only (BTstack's core): the DMA interrupt and the buffer refill run there.
+/// btstack_audio_sink_t. Core 1 only (BTstack's core), except for the capture functions: the DMA interrupt and the
+/// buffer refill run there.
 ///
 /// I2S runs continuously from init(), sending silence whenever there is no stream, so the DAC never loses
 /// its clocks (a PCM5102A pops when they stop and start).
@@ -34,6 +36,16 @@ namespace audio_out
 
     /// Gain of the leveller and limiter at this moment, in dB.
     float leveller_gain_db();
+
+    /// Core 0: a copy of the audio as it is played, before the volume, for the frequency bars on the settings page.
+    /// Call init_capture() before core 1 starts.
+    constexpr size_t CAPTURE_STEP = 256; // Frames
+    void init_capture();
+    /// Fill `frames` (left in the low half, right in the high half) with the next `count` frames, a multiple of
+    /// CAPTURE_STEP. The buffer belongs to core 1 until capture_done(); start no other capture before that.
+    void start_capture(uint32_t* frames, size_t count);
+    /// True once when the capture is complete. It waits as long as nothing plays.
+    bool capture_done(uint32_t* sample_rate);
 
     #ifdef USE_DEBUG_CONSOLE
         /// Time taken to fill output buffers (SBC decoding, resampling, volume), interrupts included.

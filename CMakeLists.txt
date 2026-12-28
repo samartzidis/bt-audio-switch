@@ -56,11 +56,12 @@ target_sources(${target_name} PRIVATE
     src/device_names.cpp
     src/audio/audio_out.cpp
     src/audio/dsp.cpp
+    src/audio/spectrum.cpp
     src/bt/bt.cpp
 )
 
 # Also fast in debug builds, which would otherwise not keep up with the audio
-set_source_files_properties(src/audio/dsp.cpp PROPERTIES COMPILE_OPTIONS "-O3")
+set_source_files_properties(src/audio/dsp.cpp src/audio/spectrum.cpp PROPERTIES COMPILE_OPTIONS "-O3")
 
 pico_generate_pio_header(${target_name} ${CMAKE_CURRENT_LIST_DIR}/src/audio/i2s_out.pio)
 

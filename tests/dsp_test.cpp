@@ -241,6 +241,67 @@ static void test_overload_does_not_wrap()
     CHECK(peak(out) <= amplitude(-0.9));
 }
 
+static void test_all_bands_together()
+{
+    // Five sliders and four filters, as many as there can be
+    using t = dsp::band_type;
+    const std::vector<dsp::band> bands = { { t::peak, 120, -6, 4 }, { t::peak, 700, 5, 2 }, { t::high_pass, 30, 0, 0.7f }, { t::peak, 5000, -4, 8 },
+        { t::low_shelf, 110, 4, 0.7f }, { t::peak, 250, -3, 0.7f }, { t::peak, 1000, 3, 0.7f }, { t::peak, 3000, 5, 0.7f }, { t::high_shelf, 7000, -5, 0.7f } };
+    CHECK(bands.size() == dsp::MAX_BANDS);
+    for (const double f : { 40.0, 120.0, 250.0, 700.0, 1000.0, 3000.0, 5000.0, 12000.0 })
+    {
+        dsp::processor p;
+        p.set_preset(eq(bands, -10));
+        CHECK_NEAR(level_at(run(p, sine(f, amplitude(-10), 1.5)), f, 1.0, 1.5), expected_db(bands, f) - 20, 0.15);
+    }
+
+    std::vector<dsp::band> loud = bands; // Everything raised as far as it goes, with the level lowered as far as it goes
+    for (dsp::band& b : loud)
+        b.gain_db = 12;
+    for (const float preamp_db : { -24.0f, 0.0f })
+    {
+        dsp::processor p;
+        p.set_preset(eq(loud, preamp_db));
+        const audio out = run(p, noise(32767, 2.0));
+        CHECK(peak(out) <= amplitude(-0.9));
+        const audio tone = run(p, sine(700, 32767, 1.0));
+        CHECK(level_at(tone, 700, 0.5, 1.0) > -2);
+    }
+}
+
+static void test_highest_gain()
+{
+    using t = dsp::band_type;
+    CHECK(dsp::highest_gain_db(eq({ })) == 0);
+    CHECK_NEAR(dsp::highest_gain_db(eq({ { t::peak, 700, -6, 1 }, { t::high_pass, 80, 0, 0.7f } })), 0, 0.05);
+    CHECK_NEAR(dsp::highest_gain_db(eq({ { t::high_pass, 80, 0, 4 } })), 12.04, 0.05); // Its resonance
+
+    // Against the highest point of the theoretical response, for many combinations
+    uint32_t random = 7;
+    const auto pick = [&](int low, int high) { random = random * 1664525u + 1013904223u; return low + (int)((random >> 16) % (uint32_t)(high - low + 1)); };
+    double largest_miss = 0;
+    for (int run = 0; run < 300; run++)
+    {
+        std::vector<dsp::band> bands = { { t::low_shelf, 110, 0, 0.7f }, { t::peak, 250, 0, 0.7f }, { t::peak, 1000, 0, 0.7f }, { t::peak, 3000, 0, 0.7f }, { t::high_shelf, 7000, 0, 0.7f } };
+        for (int i = pick(0, 4); i > 0; i--)
+            bands.push_back({ (t)pick(0, 3), (float)(20 * std::pow(1000, pick(0, 1000) / 1000.0)), 0, pick(30, 400) / 100.0f });
+        for (dsp::band& b : bands)
+            b.gain_db = (float)pick(-24, 24) / 2;
+        dsp::preset p = eq(bands);
+        p.voice_db = (float)(run % 3 == 0 ? pick(0, 12) : 0);
+        if (p.voice_db > 0)
+            bands.push_back({ t::peak, 2000, p.voice_db, (float)(0.8 * std::pow(10, -p.voice_db / 40)) }); // The same as the voice boost's response
+        double highest = 0;
+        for (int i = 0; i <= 700; i++)
+            highest = std::max(highest, expected_db(bands, 20 * std::pow(1000, i / 700.0)));
+        const double found = dsp::highest_gain_db(p);
+        CHECK(found <= highest + 0.2);
+        largest_miss = std::max(largest_miss, highest - found);
+    }
+    std::printf("dsp: highest gain found to within %.1f dB\n", largest_miss);
+    CHECK(largest_miss < 1.5); // The limiter takes care of the rest
+}
+
 static void test_limiter()
 {
     // Quiet, so that the boost is fully on, then suddenly full scale
@@ -441,6 +502,8 @@ int main()
     test_eq_is_clean();
     test_silence_after_sound_is_silent();
     test_overload_does_not_wrap();
+    test_all_bands_together();
+    test_highest_gain();
     test_limiter();
     test_voice_boost();
     test_leveller_curve();
