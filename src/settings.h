@@ -1,0 +1,185 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+#include "audio/dsp.h"
+
+/// @brief The sound settings: presets, and which one each Bluetooth source uses. Changed live by text commands from
+/// the settings page (web/audio-switch.html) over USB, and saved on request. Pure logic with no Pico SDK dependency, so it
+/// is host-tested (tests/settings_test.cpp).
+///
+/// A command is one line, "@" and a word with whole-number arguments; every command gets one line of JSON back, also
+/// starting with "@", so replies stand out from log output. Decimals are sent as tenths (gains, levels, ratio) or
+/// hundredths (Q).
+///
+///   @get                                    all settings, and the paired devices
+///   @status                                 what is playing now
+///   @use <preset>                           preset for the connected source; without one, as @default
+///   @default <preset>                       preset for sources not seen before
+///   @source <address> <preset>              preset for a source
+///   @label <address> <name>                 name shown for a source
+///   @forget <address>                       remove a source: its preset, name and pairing, at once and for good
+///   @connect <address>                      connect to a paired device; it replaces the connected one
+///   @disconnect                             disconnect the connected source, without reconnecting by itself
+///   @prefer <address>                       the paired device to reconnect to by itself, or "none"; stored at once
+///   @mode <preset> <0 or 1>                 what the equalizer uses: 0 the filters (@preamp, @band), 1 the sliders
+///   @slider <preset> <slider> <gain>
+///   @preamp <preset> <gain>
+///   @band <preset> <band> <type> <frequency> <gain> <q>    type: 0 off, 1 peak, 2 low shelf, 3 high shelf, 4 high-pass
+///   @leveller <preset> <on> <threshold> <ratio> <boost> <gate> <attack ms> <release ms>
+///   @name <preset> <name>
+///   @factory <preset>                       name and equalizer (filters, @preamp, sliders) back to the built-in ones
+///   @save, @undo                            store in flash; go back to what is stored
+///
+/// Preset 0 is always "Flat" and can't be changed.
+namespace settings
+{
+    constexpr size_t NUM_PRESETS = 7;
+    constexpr size_t NUM_BANDS = 4; // Up to 10% of core 1 each, when sharp
+    constexpr size_t NUM_SOURCES = 8;
+    static_assert(NUM_BANDS <= dsp::MAX_BANDS);
+
+    /// The sliders' bands. The outer ones are shelves, so they also cover everything beyond them.
+    struct slider
+    {
+        dsp::band_type type;
+        int16_t label_hz;     // As shown
+        int16_t frequency_hz; // Of the filter
+        int16_t q;            // Hundredths
+    };
+    constexpr slider SLIDERS[] = {
+        { dsp::band_type::low_shelf, 60, 110, 70 },
+        { dsp::band_type::peak, 250, 250, 70 },
+        { dsp::band_type::peak, 1000, 1000, 70 },
+        { dsp::band_type::peak, 3000, 3000, 70 },
+        { dsp::band_type::high_shelf, 10000, 7000, 70 },
+    };
+    constexpr size_t NUM_SLIDERS = sizeof(SLIDERS) / sizeof(SLIDERS[0]);
+    static_assert(NUM_SLIDERS <= dsp::MAX_BANDS);
+
+    /// How much of each slider's gain (columns) reaches the others' frequencies (rows), in percent. Calculated from the
+    /// filters above; used to lower the level when sliders are raised, so that loud sound has room.
+    constexpr int16_t SLIDER_OVERLAP[NUM_SLIDERS][NUM_SLIDERS] = {
+        { 91, 12, 1, 0, 0 },
+        { 4, 100, 13, 1, 0 },
+        { 0, 13, 100, 22, 0 },
+        { 0, 1, 22, 100, 3 },
+        { 0, 0, 2, 13, 85 },
+    };
+
+    /// A built-in preset (board.h)
+    struct factory_preset
+    {
+        dsp::preset sound;
+        bool use_sliders;
+        float sliders[NUM_SLIDERS]; // dB
+    };
+
+    // Stored in flash as they are: only fixed-size members, no padding. Change VERSION with the layout, and convert
+    // the previous one in store::load()
+    constexpr uint16_t VERSION = 4;
+    constexpr size_t MAX_SLIDERS = 10; // Room for more later
+    static_assert(NUM_SLIDERS <= MAX_SLIDERS);
+
+    struct band
+    {
+        int16_t type;
+        int16_t frequency_hz;
+        int16_t gain;         // Tenths of a dB
+        int16_t q;            // Hundredths
+    };
+
+    struct preset
+    {
+        char name[12];        // Zero-terminated
+        int16_t preamp;       // Tenths of a dB
+        band bands[NUM_BANDS];
+        int16_t leveller[7];  // On, threshold, ratio, boost, gate (tenths), attack ms, release ms
+        int16_t use_sliders;  // 0: preamp and bands, 1: sliders
+        int16_t sliders[MAX_SLIDERS]; // Tenths of a dB
+    };
+
+    struct source
+    {
+        uint8_t address[6];
+        uint8_t used;
+        uint8_t preset;
+        char name[16];
+    };
+
+    struct data
+    {
+        uint16_t version;
+        uint16_t default_preset;
+        preset presets[NUM_PRESETS];
+        source sources[NUM_SOURCES]; // Most recently added first
+    };
+    static_assert(sizeof(data) == 4 + NUM_PRESETS * (12 + 2 + NUM_BANDS * 8 + 14 + 2 + MAX_SLIDERS * 2) + NUM_SOURCES * 24);
+
+    /// A paired device
+    struct device
+    {
+        uint8_t address[6];
+        const char* name; // As the device calls itself (UTF-8, without quotes and backslashes); "" if not known
+        bool preferred;   // The one to reconnect to
+    };
+
+    /// What is happening now, for @status and @use
+    struct live_status
+    {
+        const uint8_t* source; // Address of the connected source, or nullptr
+        bool playing;
+        uint8_t volume;        // 0..127
+        int gain;              // Leveller and limiter, tenths of a dB
+        int load;              // Core 1 load in percent, -1 if not measured
+        const char* version;
+        const device* devices = nullptr; // Paired
+        size_t num_devices = 0;
+        const uint8_t* connecting = nullptr; // Address of the device being connected to because of @connect
+        unsigned devices_revision = 0;   // Changes with the paired devices, their names and the preferred one
+    };
+
+    struct result
+    {
+        bool sound_changed; // The preset in use may have changed: apply it again
+        bool save;          // Store saved() in flash
+        enum { none, unpair, prefer, prefer_none, connect, disconnect } action; // For the device with this address; right away, without saving
+        uint8_t address[6];
+    };
+
+    class store
+    {
+    public:
+        /// Start from the built-in presets (NUM_PRESETS of them; the first must be flat).
+        explicit store(const factory_preset* factory);
+
+        /// Use data read from flash, also from the previous version. Returns false, changing nothing, if it isn't valid.
+        bool load(const void* stored, size_t size);
+        const data& current() const { return current_; }
+        const data& saved() const { return saved_; }
+        bool is_dirty() const;
+
+        /// Carry out a command line (without the line end) and write the reply. `size` must be at least REPLY_SIZE.
+        static constexpr size_t REPLY_SIZE = 9000;
+        result handle(const char* line, const live_status& status, char* reply, size_t size);
+
+        /// Preset used for a source, or without one if nullptr.
+        size_t preset_for(const uint8_t* address) const;
+        void set_preset_for(const uint8_t* address, size_t preset);
+        dsp::preset sound(size_t preset) const;
+        const char* preset_name(size_t preset) const { return current_.presets[preset].name; }
+
+    private:
+        source* find(const uint8_t* address);
+        static void remove(data& from, const uint8_t* address);
+        static preset from_factory(const factory_preset& f);
+        static bool is_valid(const preset& p);
+        static int16_t room_for(const int16_t* sliders);
+        size_t write_settings(const live_status& status, char* reply, size_t size) const;
+
+        const factory_preset* factory_;
+        data current_ = { };
+        data saved_ = { };
+    };
+}

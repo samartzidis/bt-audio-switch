@@ -1,7 +1,7 @@
 // audio-switch: a Bluetooth speaker input for powered monitors that switches their mains power by relay.
 //
 // Core 1 runs the Bluetooth stack (A2DP sink) and the I2S audio output (bt::main()).
-// Core 0 runs everything else: speaker power, button, LED and the debug console. The cores exchange
+// Core 0 runs everything else: speaker power, button, LED, and USB (settings page, debug console). The cores exchange
 // data only through bt's queues.
 
 #include <cstdio>
@@ -10,6 +10,7 @@
 #include "pico/multicore.h"
 
 #include "board.h"
+#include "audio/dsp.h"
 #include "bt/bt.h"
 #include "button.h"
 #include "globals.h"
@@ -174,18 +175,46 @@ static void led_task(uint32_t now)
 }
 
 #ifdef USE_DEBUG_CONSOLE
+// The time to process one output buffer (256 frames, 5.8 ms at 44.1 kHz) with different equalizer settings, on core 0
+static void run_benchmark()
+{
+    using t = dsp::band_type;
+    static const dsp::preset cases[] = {
+        { "leveller only", 0, 0, { }, { true, -35, 3, 10, -65, 5, 300 } },
+        { "+ 1 peak", 0, 1, { { t::peak, 1000, 3, 1 } }, { true, -35, 3, 10, -65, 5, 300 } },
+        { "+ 5 peaks", 0, 5, { { t::peak, 60, 3, 1 }, { t::peak, 250, 3, 1 }, { t::peak, 1000, 3, 1 }, { t::peak, 3000, 3, 1 }, { t::peak, 9000, 3, 1 } },
+          { true, -35, 3, 10, -65, 5, 300 } },
+        { "+ 1 shelf", 0, 1, { { t::low_shelf, 200, 3, 0.7f } }, { true, -35, 3, 10, -65, 5, 300 } },
+        { "+ 1 sharp peak (biquad)", 0, 1, { { t::peak, 1000, 3, 8 } }, { true, -35, 3, 10, -65, 5, 300 } },
+    };
+    static dsp::processor processor;
+    static int16_t samples[512];
+    for (const dsp::preset& p : cases)
+    {
+        processor.set_preset(p);
+        uint32_t total_us = 0;
+        for (int run = 0; run < 100; run++)
+        {
+            for (int i = 0; i < 512; i++)
+                samples[i] = (int16_t)((i * 7919 + run * 104729) % 20001 - 10000);
+            const uint32_t start = time_us_32();
+            processor.process(samples, 256);
+            total_us += time_us_32() - start;
+        }
+        printf("benchmark: %s: %lu us\n", p.name, (unsigned long)(total_us / 100));
+    }
+}
+
 // Debug builds only: single-key commands typed into the console (USB serial or UART, see DEBUG_STDIO).
 //   Esc - reboot into BOOTSEL mode, so a new build can be uploaded without pressing the BOOTSEL button
 //   p   - open the pairing window (same as a single click of the button)
 //   d   - disconnect the current source (same as a long press)
 //   f   - forget all pairings
 //   s   - status
-static void console_task()
+//   e   - next sound preset for the current source (not saved)
+//   b   - equalizer benchmark
+static void console_key(int c)
 {
-    const int c = getchar_timeout_us(0);
-    if (c == PICO_ERROR_TIMEOUT)
-        return;
-
     switch (c)
     {
         case 0x1B: // Esc
@@ -217,12 +246,62 @@ static void console_task()
         case 's':
             print_status();
             break;
+        case 'e':
+            bt::request_next_preset();
+            break;
+        case 'b':
+            run_benchmark();
+            break;
         default:
-            printf("Commands: Esc = BOOTSEL, p = pairing window, d = disconnect source, f = forget pairings, s = status\n");
+            printf("Commands: Esc = BOOTSEL, p = pairing window, d = disconnect source, f = forget pairings, s = status, e = next sound preset, b = equalizer benchmark\n");
             break;
     }
 }
 #endif
+
+// Input over USB: commands from the settings page, which are lines starting with '@' (settings.h), and in debug
+// builds also single keys. Replies are sent in one piece, so log output can't end up inside them.
+static void console_task()
+{
+    static char line[bt::SETTINGS_LINE_SIZE];
+    static size_t length = 0; // 0: not in a command
+
+    int c;
+    while ((c = getchar_timeout_us(0)) != PICO_ERROR_TIMEOUT)
+    {
+        if (c == '@') // Always starts a command, also after one that was cut off
+        {
+            line[0] = '@';
+            length = 1;
+        }
+        else if (length == 0)
+        {
+            #ifdef USE_DEBUG_CONSOLE
+                console_key(c);
+            #endif
+        }
+        else if (c == '\n' || c == '\r')
+        {
+            line[length] = '\0';
+            length = 0;
+            bt::request_settings(line);
+        }
+        else if (length < sizeof(line) - 1)
+        {
+            line[length++] = (char)c;
+        }
+        else
+        {
+            length = 0; // Too long for any command
+        }
+    }
+
+    if (const char* const reply = bt::settings_reply())
+    {
+        stdio_put_string(reply, -1, true, false);
+        bt::settings_reply_done();
+    }
+}
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 // Entry points
@@ -238,9 +317,7 @@ int main()
     // BTstack stores link keys in flash from core 1; that pauses this core through the multicore lockout
     multicore_lockout_victim_init();
 
-    #ifdef USE_DEBUG_CONSOLE
-        stdio_init_all(); // USB: waits up to 2 s for a terminal (PICO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS)
-    #endif
+    stdio_init_all(); // USB: the settings page and, in debug builds, the console, for which it waits up to 2 s
     #ifdef USE_STDIO_UART
         gpio_pull_up(UART_RX_PIN); // Keep RX idle-high without an adapter so noise isn't read as a command
     #endif
@@ -266,9 +343,7 @@ int main()
         button_task(now);
         power_task(now);
         led_task(now);
-        #ifdef USE_DEBUG_CONSOLE
-            console_task();
-        #endif
+        console_task();
         sleep_ms(LOOP_PERIOD_MS);
     }
 

@@ -4,6 +4,8 @@
 
 #include "btstack_audio.h"
 
+#include "audio/dsp.h"
+
 /// @brief Audio output: 16-bit stereo I2S from a PIO state machine fed by DMA, exposed to BTstack as its
 /// btstack_audio_sink_t. Core 1 only (BTstack's core): the DMA interrupt and the buffer refill run there.
 ///
@@ -26,4 +28,23 @@ namespace audio_out
 
     /// Current volume, 0..127 (AVRCP absolute volume).
     uint8_t volume();
+
+    /// Equalizer and leveller settings, applied before the volume. From the BTstack run loop, also while playing.
+    void set_preset(const dsp::preset& preset);
+
+    /// Gain of the leveller and limiter at this moment, in dB.
+    float leveller_gain_db();
+
+    #ifdef USE_DEBUG_CONSOLE
+        /// Time taken to fill output buffers (SBC decoding, resampling, volume), interrupts included.
+        struct fill_stats
+        {
+            uint32_t buffers;
+            uint32_t average_us;
+            uint32_t longest_us;
+            uint32_t buffer_us; // Playing time of one buffer: the time available to fill it
+        };
+        fill_stats get_fill_stats();
+        void reset_fill_stats();
+    #endif
 }

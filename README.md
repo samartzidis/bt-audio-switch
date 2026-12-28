@@ -7,7 +7,7 @@ Raspberry Pi Pico W firmware that turns a pair of powered monitors (e.g. M-Audio
 - **Bluetooth audio sink.** An Echo Dot, phone or computer connects over Bluetooth (A2DP, SBC codec) and plays audio. The Pico decodes it and sends it over I2S to a PCM5102A DAC, whose line output feeds the monitors.
 - **Automatic speaker power.** A relay switches the monitors' mains power. It turns on when a stream starts or audio is heard, and off after 5 minutes with nothing above the silence threshold. A silent but open stream, which some sources keep up, also counts as nothing playing.
 - **One source at a time, last one wins.** When a second paired device connects, the Pico drops the current source and plays the new one.
-- **Preferred device.** The first device ever paired is the preferred one. While no source is connected, the Pico tries to connect to it every 30 s, so it comes back by itself after a dropout or once it is in range again. It doesn't after a deliberate disconnect (from that device, or a long press of the button) until that device connects again by itself or the Pico restarts. Forgetting all pairings also clears it; the next device paired becomes the preferred one.
+- **Preferred device.** The first device ever paired is the preferred one, unless you choose another, or none, on the settings page. While no source is connected, the Pico tries to connect to it every 30 s, so it comes back by itself after a dropout or once it is in range again. It doesn't after a deliberate disconnect (from that device, or a long press of the button) until that device connects again by itself or the Pico restarts. Forgetting all pairings also clears it; the next device paired becomes the preferred one.
 - **Pairing.** The Pico is discoverable only while nothing is paired (first setup) or for 2 minutes after a click of its button. Devices that have paired once connect directly at any time, without it being discoverable.
 - **Button.** The Pico's own BOOTSEL button (or an optional push button on GP14). A single click opens the 2-minute pairing window, also while something plays. A long press (3 s) disconnects the current source; the LED then flickers fast while the button stays held. Held on to 10 s, it forgets all pairings, and the LED flickers much faster until the button is released; the Pico is then discoverable for setup again.
 - **LED.** Double blink: discoverable. Short blink every 2 s: waiting for a paired source. Steady: connected, nothing playing. Fast flashing: playing.
@@ -109,6 +109,30 @@ Things to check on first use:
 - **Clipped starts:** the monitors need a moment to power up, so the first second of audio after a long silence may be lost. The relay already switches on when a stream starts, before any audio has been decoded, which helps if the Echo opens the stream only when it plays.
 - **Idle stream:** if the Echo keeps the stream open and sends silence, the speakers still turn off after the off delay, because the decision is based on the audio level. If they never turn off, the source is sending low-level noise: raise `SIGNAL_THRESHOLD` in `src/board.h`.
 
+## Sound settings
+
+The settings page changes the sound over the Pico's USB port: an equalizer, and a leveller that makes quiet speech louder and loud effects quieter. It needs Chrome or Edge on a computer.
+
+1. Connect the Pico's USB port to the computer. A small read-only drive named **AUDIOSWITCH** appears.
+2. Open **audio-switch.html** on that drive, press **Connect** and choose the Audio Switch (it may be listed as "USB Serial Device"). If another browser opens, use "Open with" and choose Chrome or Edge.
+3. Choose a preset and adjust it. Changes are heard at once.
+4. For the equalizer, use the five **Sliders**, or **Advanced** for four filters with their own frequency and width. Each preset remembers both.
+5. Press **Save** to keep them after a restart. Saving can interrupt the sound briefly.
+
+The presets, which you can adjust and rename (except Flat):
+
+- **Flat** leaves the sound untouched.
+- **Dialogue** is for movies: clearer voices, louder quiet speech and quieter loud effects.
+- **Night** is for listening late or quietly: little deep bass, and an even level.
+- **Music** adds a little bass and treble, for music at low to medium volume.
+- **Custom 1**, **2** and **3** start empty, for your own settings.
+
+Each Bluetooth device remembers its own preset and switches to it when it connects. New devices start with Flat.
+
+The **Devices** list shows all paired devices. There you can name them, connect or disconnect one, choose the default (preferred) device that the Pico reconnects to, and remove a device, which also unpairs it. All but the names and presets take effect at once, without Save. Names come from the devices themselves when they next connect.
+
+Only one program can use the port at a time. If connecting fails, close other programs that use it.
+
 ## Documents
 
 - [docs/building.md](docs/building.md): toolchain setup, building, flashing, the debug console
@@ -118,11 +142,15 @@ Things to check on first use:
 
 |Path|Contents|
 |:---|:---|
-|`src/main.cpp`|Core 0: speaker power, button, LED, debug console|
+|`src/main.cpp`|Core 0: speaker power, button, LED, USB (settings page, debug console)|
 |`src/bt/`|Core 1: BTstack A2DP sink and AVRCP (`bt.cpp`), BTstack configuration|
-|`src/audio/`|I2S output: PIO program and DMA-driven BTstack audio sink|
-|`src/power_ctrl.*`, `src/button.*`|Pure logic, host-tested|
-|`src/board.h`|Pins and tunables (off delay, silence threshold, default volume)|
+|`src/audio/`|I2S output: PIO program and DMA-driven BTstack audio sink; equalizer, leveller and limiter (`dsp.*`)|
+|`src/settings.*`|Sound settings and the settings page's commands|
+|`src/usb.cpp`, `src/usb_drive.*`|USB: serial port, and the read-only drive with the settings page|
+|`src/device_names.*`|Names of the paired devices|
+|`src/power_ctrl.*`, `src/button.*`, `src/settings.*`, `src/device_names.*`, `src/usb_drive.*`, `src/audio/dsp.*`|Pure logic, host-tested|
+|`src/board.h`|Pins and tunables (off delay, silence threshold, default volume, built-in sound presets)|
+|`web/audio-switch.html`|Settings page, built into the firmware|
 |`tests/`|Host unit tests (`sh tests/run_tests.sh` in WSL)|
 
 ## Licence notes

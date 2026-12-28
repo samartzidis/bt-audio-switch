@@ -64,6 +64,12 @@ namespace audio_out
         int32_t g_gain_q15 = 32768;
         int16_t g_signal_threshold = 0;
         uint32_t g_last_signal_ms = 0;
+        dsp::processor g_dsp;
+        #ifdef USE_DEBUG_CONSOLE
+            uint32_t g_fill_count = 0;
+            uint64_t g_fill_total_us = 0;
+            uint32_t g_fill_longest_us = 0;
+        #endif
 
         void __isr __not_in_flash_func(dma_irq_handler)()
         {
@@ -111,29 +117,45 @@ namespace audio_out
             return v * v * 32768 / (127 * 127);
         }
 
-        // Apply the volume in place and note when the output is not silent
-        void apply_volume_and_measure(int16_t* samples, uint32_t count)
+        // Note when the source's audio, at the current volume, is not silent. Before the equalizer and leveller, whose
+        // boost could otherwise keep the speakers on with noise.
+        void measure(const int16_t* samples, uint32_t count)
         {
             int32_t peak = 0;
             for (uint32_t i = 0; i < count; i++)
-            {
-                const int32_t s = (samples[i] * g_gain_q15) >> 15;
-                samples[i] = (int16_t)s;
-                peak = std::max(peak, std::abs(s));
-            }
+                peak = std::max<int32_t>(peak, std::abs(samples[i]));
 
-            if (peak > g_signal_threshold)
+            if ((peak * g_gain_q15) >> 15 > g_signal_threshold)
                 g_last_signal_ms = to_ms_since_boot(get_absolute_time());
+        }
+
+        void apply_volume(int16_t* samples, uint32_t count)
+        {
+            for (uint32_t i = 0; i < count; i++)
+                samples[i] = (int16_t)((samples[i] * g_gain_q15) >> 15);
         }
 
         void fill_buffers()
         {
             while (g_streaming && g_playback != nullptr && g_filled < NUM_BUFFERS)
             {
+                #ifdef USE_DEBUG_CONSOLE
+                    const uint32_t start_us = time_us_32();
+                #endif
+
                 int16_t* samples = reinterpret_cast<int16_t*>(g_buffers[g_fill_index]);
                 memset(samples, 0, sizeof(g_buffers[0])); // The callback leaves the rest untouched when it runs dry
                 g_playback(samples, FRAMES_PER_BUFFER, nullptr);
-                apply_volume_and_measure(samples, FRAMES_PER_BUFFER * 2);
+                measure(samples, FRAMES_PER_BUFFER * 2);
+                g_dsp.process(samples, FRAMES_PER_BUFFER);
+                apply_volume(samples, FRAMES_PER_BUFFER * 2);
+
+                #ifdef USE_DEBUG_CONSOLE
+                    const uint32_t fill_us = time_us_32() - start_us;
+                    g_fill_count++;
+                    g_fill_total_us += fill_us;
+                    g_fill_longest_us = std::max(g_fill_longest_us, fill_us);
+                #endif
 
                 g_fill_index = (g_fill_index + 1) % NUM_BUFFERS;
                 const uint32_t irq = save_and_disable_interrupts();
@@ -160,6 +182,7 @@ namespace audio_out
             g_playback = playback;
             if (sample_rate != g_sample_rate)
                 set_sample_rate(sample_rate);
+            g_dsp.set_sample_rate(sample_rate);
             return 0;
         }
 
@@ -271,4 +294,29 @@ namespace audio_out
     {
         return g_volume;
     }
+
+    void set_preset(const dsp::preset& preset)
+    {
+        g_dsp.set_preset(preset);
+    }
+
+    float leveller_gain_db()
+    {
+        return g_dsp.gain_db();
+    }
+
+    #ifdef USE_DEBUG_CONSOLE
+        fill_stats get_fill_stats()
+        {
+            return { g_fill_count, g_fill_count == 0 ? 0 : (uint32_t)(g_fill_total_us / g_fill_count), g_fill_longest_us,
+                     (uint32_t)((uint64_t)FRAMES_PER_BUFFER * 1000000 / g_sample_rate) };
+        }
+
+        void reset_fill_stats()
+        {
+            g_fill_count = 0;
+            g_fill_total_us = 0;
+            g_fill_longest_us = 0;
+        }
+    #endif
 }

@@ -1,0 +1,674 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Audio Switch settings</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232a7de1'/%3E%3Cpath d='M5 12.5h4.5L16 7v18l-6.5-5.5H5z' fill='%23fff' stroke='%23fff' stroke-width='1.5' stroke-linejoin='round'/%3E%3Cpath d='M20 12a5.7 5.7 0 0 1 0 8M23.5 8.5a10.6 10.6 0 0 1 0 15' fill='none' stroke='%23fff' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E">
+<!--
+  Sound settings for the Audio Switch, over its USB port (Web Serial: Chrome or Edge). Open this file directly; it
+  loads nothing from the internet. The commands are described in src/settings.h.
+-->
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: #f5f5f4; --surface: #ffffff; --line: #e2e2e0; --grid: #ececea;
+    --text: #191919; --muted: #666666; --accent: #257de0; --on-accent: #ffffff; --critical: #b32728;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --page: #101010; --surface: #191919; --line: #333333; --grid: #2a2a2a; --text: #efefef; --muted: #9c9c9c;
+            --accent: #338ced; --critical: #f07a7a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--text); font: 15px/1.45 "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 880px; margin: 0 auto; padding: 0 16px 32px; }
+  h1 { font-size: 22px; font-weight: 600; margin: 0; }
+  h2 { font-size: 16px; font-weight: 600; margin: 0 0 4px; }
+  p { margin: 0 0 12px; color: var(--muted); }
+  section { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-top: 16px; }
+  html { scroll-padding-top: 72px; }
+  header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 12px; min-height: 60px;
+    padding: 8px max(16px, calc(50% - 424px)); background: var(--page); border-bottom: 1px solid var(--line); }
+  header h1 { flex: 1; }
+  button, select, input[type=text], input[type=number] {
+    font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
+  button { cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  input[type=range] { width: 100%; accent-color: var(--accent); margin: 0; }
+  input[type=number] { width: 84px; text-align: right; padding: 4px 6px; font-variant-numeric: tabular-nums; }
+  #message { color: var(--critical); margin: 12px 0 0; }
+  #message:empty { display: none; }
+  #now { display: flex; flex-wrap: wrap; gap: 4px 28px; margin: 0; }
+  #now div { min-width: 90px; }
+  #now dt { color: var(--muted); font-size: 13px; }
+  #now dd { margin: 0; font-variant-numeric: tabular-nums; }
+  #presets { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; border: 0; padding: 0; }
+  #presets label { border: 1px solid var(--line); border-radius: 6px; padding: 8px 16px; cursor: pointer; }
+  #presets label:has(:checked) { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  #presets label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #presets input { position: absolute; opacity: 0; }
+  .title { display: flex; align-items: baseline; gap: 12px; }
+  .title h2 { flex: 1; }
+  #plot { position: relative; margin: 8px 0 16px; }
+  #plot svg { display: block; width: 100%; height: auto; }
+  #plot text { fill: var(--muted); font-size: 12px; }
+  #tip { position: absolute; top: 4px; padding: 4px 8px; background: var(--surface); border: 1px solid var(--line);
+         border-radius: 6px; font-size: 13px; pointer-events: none; white-space: nowrap; }
+  #tip strong { font-variant-numeric: tabular-nums; }
+  #mode { display: inline-flex; margin: 8px 0 0; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  #mode label { padding: 5px 14px; cursor: pointer; }
+  #mode label:has(:checked) { background: var(--accent); color: var(--on-accent); }
+  #mode label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #mode input { position: absolute; opacity: 0; }
+  #sliders { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; margin: 16px 0 12px; padding-left: 40px; }
+  #sliders svg { position: absolute; left: 40px; top: 26px; width: calc(100% - 40px); height: 200px; pointer-events: none; }
+  #sliders .scale { position: absolute; left: 0; width: 32px; text-align: right; font-size: 13px; color: var(--muted); transform: translateY(-50%); }
+  .slider { display: flex; flex-direction: column; align-items: center; position: relative; }
+  .slider output { height: 26px; font-size: 13px; font-variant-numeric: tabular-nums; }
+  .slider b { font-weight: 600; margin-top: 6px; }
+  .slider small { color: var(--muted); font-size: 13px; text-align: center; }
+  .slider input[type=range] { appearance: none; -webkit-appearance: none; writing-mode: vertical-lr; direction: rtl; width: 44px; height: 200px;
+    background: linear-gradient(var(--line), var(--line)) center / 2px 100% no-repeat; cursor: pointer; }
+  .slider input::-webkit-slider-thumb { -webkit-appearance: none; width: 40px; height: 14px; border-radius: 7px; background: var(--accent);
+    border: 2px solid var(--surface); }
+  .filter { display: grid; grid-template-columns: 124px 1fr 1fr 1fr; gap: 4px 16px; padding: 10px 0; border-top: 1px solid var(--grid); align-items: end; }
+  .filter > :first-child { grid-template-columns: 1fr; }
+  .filter select { width: 100%; padding: 5px 6px; }
+  .control { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; align-items: center; }
+  .control > span:first-child, .control > label { font-size: 13px; color: var(--muted); }
+  .control input[type=range] { grid-column: 1 / -1; }
+  .value { white-space: nowrap; font-size: 13px; color: var(--muted); }
+  .controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 16px 24px; margin-top: 12px; }
+  .hint { font-size: 13px; color: var(--muted); grid-column: 1 / -1; }
+  .switch { display: flex; gap: 8px; align-items: center; }
+  .switch input { width: 18px; height: 18px; accent-color: var(--accent); }
+  fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+  fieldset:disabled { opacity: .55; }
+  details { margin-top: 12px; }
+  summary { cursor: pointer; color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-weight: 400; font-size: 13px; color: var(--muted); padding: 4px 8px 4px 0; }
+  td { border-top: 1px solid var(--grid); padding: 8px 8px 8px 0; }
+  td input[type=text] { width: 100%; }
+  .address { font-size: 13px; color: var(--muted); white-space: nowrap; }
+  #bar { display: flex; gap: 8px; align-items: center; }
+  .tag { display: inline-block; margin: 4px 8px 0 0; font-size: 13px; color: var(--muted); }
+  .tag.now { color: var(--accent); font-weight: 600; }
+  td.pick { text-align: center; }
+  td.actions { text-align: right; white-space: nowrap; padding-right: 0; }
+  td.actions button { margin-left: 8px; }
+  th.pick { text-align: center; padding-right: 8px; }
+  dialog { max-width: 520px; padding: 20px; background: var(--surface); color: inherit; border: 1px solid var(--line); border-radius: 10px; }
+  dialog::backdrop { background: rgb(0 0 0 / .45); }
+  dialog form { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  [hidden] { display: none !important; }
+  @media (max-width: 640px) { .filter { grid-template-columns: 1fr 1fr; } .address, header:has(#bar:not([hidden])) :is(h1, #state) { display: none; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Audio Switch</h1>
+  <div id="bar" hidden><span role="status">Changes not saved yet</span><button id="undo">Undo all</button><button id="save" class="primary">Save</button></div>
+  <span id="state">Not connected</span>
+  <button id="connect" class="primary">Connect</button>
+</header>
+<main>
+  <p id="message" role="alert"></p>
+
+  <section id="intro">
+    <h2>Connect the Audio Switch</h2>
+    <p>Plug its USB cable into this computer, press Connect and choose "Audio Switch" or "USB Serial Device" in the list.
+      Next time it should connect by itself. Changes are heard at once; Save keeps them after a restart.</p>
+  </section>
+
+  <div id="settings" hidden>
+    <section>
+      <h2>Devices</h2>
+      <p>Each device switches to its own preset when it connects. When nothing is connected, the Audio Switch connects to the default device by itself, if there is one.</p>
+      <table>
+        <thead><tr><th>Name</th><th class="address">Address</th><th>Preset</th><th class="pick">Default</th><th></th></tr></thead>
+        <tbody id="devices"></tbody>
+      </table>
+    </section>
+
+    <section>
+      <h2 id="playing">Nothing connected</h2>
+      <dl id="now">
+        <div><dt>Volume</dt><dd id="volume"></dd></div>
+        <div><dt>Leveller now</dt><dd id="gain"></dd></div>
+        <div id="loadbox"><dt>Processor load</dt><dd id="load"></dd></div>
+      </dl>
+      <fieldset id="presets"></fieldset>
+      <p id="presethint" style="margin:8px 0 0"></p>
+    </section>
+
+    <section>
+      <div class="title">
+        <h2 id="eqtitle">Equalizer</h2>
+        <button id="rename">Rename</button>
+        <button id="factory" title="Put this preset's name, sliders and filters back to the built-in ones" aria-label="Defaults for the equalizer">Defaults</button>
+      </div>
+      <p id="flathint">Flat leaves the sound as it is. Choose another preset to change the sound.</p>
+      <fieldset id="mode" aria-label="Equalizer controls">
+        <label><input type="radio" name="mode" value="1"> Sliders</label><label><input type="radio" name="mode" value="0"> Advanced</label>
+      </fieldset>
+      <div id="simple">
+        <div id="sliders"></div>
+        <div class="title"><p id="room" style="flex:1;margin:0"></p><button id="zero">All to 0</button></div>
+      </div>
+      <div id="plot"></div>
+      <fieldset id="eq">
+        <div id="filters"></div>
+        <div class="controls" id="preamp"></div>
+      </fieldset>
+    </section>
+
+    <section>
+      <div class="title"><h2>Leveller</h2><button id="levellerdefaults" aria-label="Defaults for the leveller">Defaults</button></div>
+      <p>Makes quiet speech louder and loud effects quieter.</p>
+      <fieldset id="levellerset">
+        <label class="switch"><input type="checkbox" id="levelleron"> Use the leveller in this preset</label>
+        <div class="controls" id="leveller"></div>
+        <details><summary>More leveller settings</summary><div class="controls" id="levellermore"></div></details>
+      </fieldset>
+    </section>
+  </div>
+</main>
+<dialog id="unsaved" aria-labelledby="unsavedtitle">
+  <h2 id="unsavedtitle">Some changes are not saved</h2>
+  <p>You hear them now, but the Audio Switch loses them when it restarts.</p>
+  <form method="dialog">
+    <button value="save" class="primary" autofocus>Save and disconnect</button>
+    <button value="discard">Disconnect without saving</button>
+    <button value="">Stay connected</button>
+  </form>
+</dialog>
+<dialog id="remove" aria-labelledby="removetitle">
+  <h2 id="removetitle"></h2>
+  <p id="removetext"></p>
+  <form method="dialog"><button value="remove" class="primary">Remove</button><button value="" autofocus>Cancel</button></form>
+</dialog>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...children) => {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...children);
+  return e;
+};
+const OFF = 0, PEAK = 1, LOW_SHELF = 2, HIGH_SHELF = 3, HIGH_PASS = 4;
+const TYPES = ['Off', 'Peak', 'Low shelf', 'High shelf', 'High-pass'];
+
+// ---- Connection: one command at a time, each answered by one line starting with "@" ----
+
+let port = null, writer = null, reader = null, settings = null, selected = 0, source = null, revision = null, connecting = '', closing = false;
+const queue = [];          // { key, command, resolve, reject }; a later value for the same key replaces a waiting one
+let waiting = null;        // Resolves the command in progress
+let sending = false;
+
+function send(command, key = null) {
+  return new Promise((resolve, reject) => {
+    const same = key && queue.find(q => q.key === key);
+    if (same) { same.command = command; const r = same.resolve; same.resolve = v => { r(v); resolve(v); }; }
+    else queue.push({ key, command, resolve, reject });
+    pump();
+  });
+}
+
+async function pump() {
+  if (sending || !writer) return;
+  sending = true;
+  while (queue.length && writer) {
+    const q = queue.shift();
+    try {
+      const reply = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => { waiting = null; reject(new Error('no answer')); }, 3000);
+        waiting = text => { clearTimeout(timer); waiting = null; resolve(text); };
+      });
+      reply.catch(() => {}); // Also when the write below fails first
+      await writer.write(new TextEncoder().encode(q.command + '\n'));
+      const answer = JSON.parse(await reply);
+      if (answer.t === 'error') throw new Error('refused: ' + q.command);
+      if ('dirty' in answer) $('bar').hidden = !answer.dirty;
+      q.resolve(answer);
+    } catch (e) { q.reject(e); }
+  }
+  sending = false;
+}
+
+async function readLoop(p) {
+  const decoder = new TextDecoder();
+  let text = '';
+  try {
+    while (p.readable) {
+      reader = p.readable.getReader();
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) return;
+          text += decoder.decode(value, { stream: true });
+          let end;
+          while ((end = text.indexOf('\n')) >= 0) {
+            const line = text.slice(0, end).trim();
+            text = text.slice(end + 1);
+            if (line.startsWith('@{') && waiting) waiting(line.slice(1)); // Anything else is log output
+          }
+        }
+      } finally { reader.releaseLock(); }
+    }
+  } catch (e) { /* Unplugged: handled below */ }
+  finally { if (port === p && !closing) await disconnect('The connection to the Audio Switch was lost. The page connects again when it is back.'); }
+}
+
+async function connect(p) {
+  showMessage('');
+  $('connect').disabled = true;
+  $('state').textContent = 'Connecting\u2026';
+  try {
+    await p.open({ baudRate: 115200 });
+    await p.setSignals({ dataTerminalReady: true }); // The Audio Switch only answers when this is set
+    port = p;
+    writer = p.writable.getWriter();
+    readLoop(p);
+    await writer.write(new TextEncoder().encode('\n')); // End anything half-typed
+    await reload();
+    $('state').textContent = 'Connected';
+    $('connect').textContent = 'Disconnect'; $('connect').className = '';
+    $('intro').hidden = true;
+    $('settings').hidden = false;
+    poll();
+  } catch (e) {
+    const busy = e.name === 'NetworkError' || e.name === 'InvalidStateError';
+    await disconnect(busy ? 'The port is in use. Close other programs that use it, then try again.'
+                          : 'The device did not answer. Check that it is the Audio Switch, with firmware that has the settings.');
+  }
+  $('connect').disabled = false;
+}
+
+// The Disconnect button: asks first if there is something to save
+async function leave() {
+  $('connect').disabled = true;
+  try {
+    await send('@status'); // Answered after all earlier changes, so the save bar is up to date
+    if (!$('bar').hidden) {
+      const choice = await askUnsaved();
+      if (!port || !choice) return;
+      if (choice === 'save' && (await send('@save')).dirty) throw new Error('not saved');
+    }
+    stayDisconnected = true;
+    await disconnect();
+  } catch (e) {
+    if (port && $('bar').hidden) await disconnect();
+    else if (port) showMessage('Saving did not work, so the page is still connected. Try again, or unplug the USB cable to stop.');
+  } finally { $('connect').disabled = false; }
+}
+
+function askUnsaved() {
+  const dialog = $('unsaved');
+  dialog.returnValue = ''; // Escape leaves it as it is
+  dialog.showModal();
+  return new Promise(resolve => { dialog.onclose = () => resolve(dialog.returnValue); });
+}
+
+async function disconnect(message = '') {
+  closing = true;
+  for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close(''); // Unplugged while it was open
+  const p = port;
+  port = null; settings = null; connecting = '';
+  for (const q of queue.splice(0)) q.reject(new Error('disconnected'));
+  try { if (reader) await reader.cancel(); } catch (e) { }
+  try { if (writer) writer.releaseLock(); } catch (e) { }
+  writer = null;
+  try { if (p) await p.close(); } catch (e) { }
+  closing = false;
+  $('state').textContent = 'Not connected';
+  $('connect').textContent = 'Connect'; $('connect').className = 'primary';
+  $('intro').hidden = false;
+  $('settings').hidden = true;
+  $('bar').hidden = true;
+  showMessage(message);
+}
+
+function showMessage(text) { $('message').textContent = text; }
+
+function change(command, key) {
+  return send(command, key).then(() => showMessage(''), e => {
+    if (port) { showMessage('That change was not accepted. The page now shows the current settings again.'); return reload().catch(() => {}); }
+  });
+}
+
+async function reload() {
+  settings = await send('@get');
+  const status = await send('@status');
+  source = status.source || null;
+  connecting = status.connecting;
+  revision = status.devices;
+  selected = status.preset;
+  showStatus(status);
+  showAll();
+}
+
+async function poll() {
+  while (port) {
+    try {
+      const status = await send('@status', 'status');
+      if (!port) return;
+      const changed = (status.source || null) !== source || (status.preset !== selected && !queue.length);
+      const attempt = connecting;
+      connecting = status.connecting;
+      if (attempt && !connecting && status.source !== attempt)
+        showMessage(`${deviceName(attempt)} did not connect. Check that it is switched on, near enough and still paired with the Audio Switch.`);
+      if (changed) await reload();
+      else if (attempt !== connecting) { showDevices(); showStatus(status); }
+      else if (status.devices !== revision) { revision = status.devices; await refreshDevices(); } // Paired, named or removed
+      else showStatus(status);
+    } catch (e) { if (port) showMessage('The Audio Switch is not answering.'); }
+    await new Promise(r => setTimeout(r, 400));
+  }
+}
+
+// ---- Page ----
+
+const db = tenths => (tenths > 0 ? '+' : tenths < 0 ? '\u2212' : '') + (Math.abs(tenths) / 10).toFixed(1) + ' dB';
+const hz = f => f >= 1000 ? (f / 1000).toLocaleString('en', { maximumFractionDigits: 2 }) + ' kHz' : f + ' Hz';
+const deviceName = address => { const d = settings.devices.find(d => d.address === address); return d?.label || d?.name || address; };
+
+function showStatus(s) {
+  $('playing').textContent = s.source ? `${s.playing ? 'Playing from' : 'Connected to'} ${deviceName(s.source)}` : 'No device connected';
+  $('volume').textContent = Math.round(s.volume / 127 * 100) + '%';
+  $('gain').textContent = s.playing && settings.presets[s.preset].leveller[0] ? db(s.gain) : 'Off';
+  $('loadbox').hidden = s.load < 0;
+  $('load').textContent = s.load + '%';
+}
+
+function showAll() {
+  const preset = settings.presets[selected];
+  const editable = selected > 0;
+  $('presets').replaceChildren(...settings.presets.map((p, i) => {
+    const input = el('input', { type: 'radio', name: 'preset', checked: i === selected });
+    input.onchange = async () => { selected = i; showAll(); await change('@use ' + i, 'use'); await refreshDevices(); };
+    return el('label', {}, input, p.name);
+  }));
+  $('presethint').textContent = source ? `${deviceName(source)} will use this preset from now on.` : 'This preset is used for devices that connect for the first time.';
+  $('eqtitle').textContent = 'Equalizer: ' + preset.name;
+  $('rename').hidden = $('factory').hidden = !editable;
+  $('flathint').hidden = editable;
+  $('eq').disabled = $('levellerset').disabled = !editable;
+  const simple = editable && preset.mode === 1;
+  $('mode').hidden = !editable;
+  $('simple').hidden = !simple;
+  $('eq').hidden = !editable || simple;
+  $('plot').hidden = simple;
+  for (const input of document.getElementsByName('mode')) {
+    input.checked = +input.value === preset.mode;
+    input.onchange = () => { preset.mode = +input.value; change(`@mode ${selected} ${preset.mode}`, 'mode' + selected); showAll(); $('mode').querySelector(':checked').focus(); };
+  }
+  showSliders(preset);
+  showFilters(preset);
+  showLeveller(preset);
+  showDevices();
+  drawCurve();
+}
+
+function askRemove(d, shown) {
+  $('removetitle').textContent = `Remove ${shown}?`;
+  $('removetext').textContent = d.paired
+    ? `This ${d.address === source ? 'disconnects and unpairs' : 'unpairs'} it now and can't be undone. To use it again, remove "Audio Switch" on that device too, then pair them again.`
+    : 'This removes its name and preset now and can\'t be undone.';
+  const dialog = $('remove');
+  dialog.returnValue = ''; // Escape leaves it as it is
+  dialog.onclose = () => { if (port && dialog.returnValue) change('@forget ' + d.address).then(reload).catch(() => {}); };
+  dialog.showModal();
+}
+
+async function refreshDevices() {
+  try { const s = await send('@get'); settings.devices = s.devices; settings.default = s.default; showDevices(); } catch (e) { }
+}
+
+/// A slider with a number box. from/to convert between the setting and the slider position, for a logarithmic scale
+function control({ label, hint, min, max, step = 1, scale = 1, unit, value, from = v => v, to = v => v, disabled = false }, onChange) {
+  const range = el('input', { type: 'range', min: to(min), max: to(max), step: from === to || to(10) === 10 ? step : 'any', value: to(value), disabled });
+  const number = el('input', { type: 'number', min: min / scale, max: max / scale, step: step / scale, value: value / scale, disabled });
+  range.setAttribute('aria-label', label);
+  number.setAttribute('aria-label', label + ', ' + unit);
+  range.oninput = () => { const v = Math.min(max, Math.max(min, Math.round(from(+range.value) / step) * step)); number.value = v / scale; onChange(v); };
+  number.onchange = () => {
+    const v = Math.min(max, Math.max(min, Math.round((+number.value * scale || 0) / step) * step));
+    number.value = v / scale; range.value = to(v); onChange(v);
+  };
+  const box = el('div', { className: 'control' }, el('span', { textContent: label }), el('span', { className: 'value' }, number, ' ' + unit), range);
+  if (hint) box.append(el('span', { className: 'hint', textContent: hint }));
+  return box;
+}
+
+const SLIDER_HINTS = { 60: 'Deep bass', 250: 'Warmth', 1000: 'Body of voices', 3000: 'Speech clarity', 10000: 'Treble' };
+
+function showSliders(preset) {
+  const box = $('sliders'), count = settings.sliders.length;
+  const line = svg('path', { fill: 'none', stroke: 'var(--accent)', 'stroke-width': 1.5, 'vector-effect': 'non-scaling-stroke' });
+  const area = svg('path', { fill: 'var(--accent)', 'fill-opacity': .14 });
+  const zero = svg('line', { x1: 0, x2: 100, y1: 100, y2: 100, stroke: 'var(--line)', 'stroke-width': 1, 'vector-effect': 'non-scaling-stroke' });
+  const picture = svg('svg', { viewBox: '0 0 100 200', preserveAspectRatio: 'none', 'aria-hidden': true });
+  picture.append(area, zero, line);
+  const draw = () => {
+    const points = preset.sliders.map((gain, i) => `${(i + .5) * 100 / count} ${100 - gain / 120 * 93}`); // 93: the thumb's travel
+    line.setAttribute('d', 'M' + points.join('L'));
+    area.setAttribute('d', `M${50 / count} 200L${points.join('L')}L${100 - 50 / count} 200Z`);
+    // As settings::store::room_for() does
+    const room = Math.max(0, ...settings.sliders.map(s => Math.ceil(s.overlap.reduce((sum, part, i) => sum + part * preset.sliders[i], 0) / 100)));
+    $('room').textContent = preset.leveller[0] ? 'The leveller keeps loud sound within limits.'
+      : room ? `Overall level lowered by ${(room / 10).toFixed(1)} dB, so raised sliders don't distort.` : 'Double-click a slider to set it to 0.';
+  };
+  box.replaceChildren(picture, ...[['+12', 33], ['0 dB', 126], ['\u221212', 219]].map(([text, top]) => { const e = el('span', { className: 'scale', textContent: text }); e.style.top = top + 'px'; return e; }),
+    ...settings.sliders.map((s, i) => {
+      const label = s.label >= 1000 ? s.label / 1000 + ' kHz' : s.label + ' Hz';
+      const range = el('input', { type: 'range', min: -120, max: 120, step: 5, value: preset.sliders[i] });
+      const value = el('output', { textContent: db(preset.sliders[i]) });
+      range.setAttribute('aria-label', `${label}, ${SLIDER_HINTS[s.label] || ''}`);
+      const update = () => {
+        preset.sliders[i] = +range.value;
+        value.textContent = db(+range.value);
+        range.setAttribute('aria-valuetext', value.textContent);
+        draw();
+        change(`@slider ${selected} ${i} ${range.value}`, `slider${selected}.${i}`);
+      };
+      range.oninput = update;
+      range.ondblclick = () => { range.value = 0; update(); };
+      return el('div', { className: 'slider' }, value, range, el('b', { textContent: label }), el('small', { textContent: SLIDER_HINTS[s.label] || '' }));
+    }));
+  $('zero').onclick = () => { for (const range of box.querySelectorAll('input')) if (+range.value) { range.value = 0; range.oninput(); } };
+  draw();
+}
+
+const roundFrequency = f => { const s = f < 100 ? 1 : f < 1000 ? 5 : f < 10000 ? 50 : 100; return Math.round(f / s) * s; };
+
+function showFilters(preset) {
+  $('filters').replaceChildren(...preset.bands.map((band, i) => {
+    const update = () => { change(`@band ${selected} ${i} ${band.join(' ')}`, `band${selected}.${i}`); drawCurve(); };
+    const type = el('select');
+    type.append(...TYPES.map((t, n) => el('option', { value: n, textContent: t, selected: n === band[0] })));
+    type.setAttribute('aria-label', `Filter ${i + 1} type`);
+    type.onchange = () => { band[0] = +type.value; if (band[0] > PEAK && band[3] === 100) band[3] = 70; update(); showFilters(preset); $('filters').children[i].querySelector('select').focus(); };
+    const off = band[0] === OFF;
+    return el('div', { className: 'filter' },
+      el('div', { className: 'control' }, el('span', { textContent: `Filter ${i + 1}` }), type),
+      control({ label: 'Frequency', min: 20, max: 20000, unit: 'Hz', value: band[1], disabled: off,
+                from: p => roundFrequency(20 * Math.pow(1000, p / 1000)), to: f => 1000 * Math.log(f / 20) / Math.log(1000) }, v => { band[1] = v; update(); }),
+      control({ label: 'Gain', min: -120, max: 120, step: 5, scale: 10, unit: 'dB', value: band[2], disabled: off || band[0] === HIGH_PASS }, v => { band[2] = v; update(); }),
+      control({ label: 'Narrowness (Q)', min: 30, max: 1000, step: 10, scale: 100, unit: '', value: band[3], disabled: off }, v => { band[3] = v; update(); }));
+  }));
+  $('preamp').replaceChildren(control({ label: 'Overall level', min: -240, max: 120, step: 5, scale: 10, unit: 'dB', value: preset.preamp,
+    hint: 'Without the leveller, lower this by as much as the largest boost, so loud sound has room.' },
+    v => { preset.preamp = v; change(`@preamp ${selected} ${v}`, 'preamp' + selected); drawCurve(); }));
+}
+
+function showLeveller(preset) {
+  const l = preset.leveller;
+  const isDefault = () => l.every((value, i) => i === 0 || value === preset.leveller_defaults[i]); // Whether it is on doesn't count
+  const update = () => { change(`@leveller ${selected} ${l.join(' ')}`, 'leveller' + selected); $('levellerdefaults').disabled = isDefault(); };
+  $('levellerdefaults').hidden = selected === 0;
+  $('levellerdefaults').disabled = isDefault();
+  $('levellerdefaults').title = "Put this preset's leveller back to its built-in values";
+  $('levellerdefaults').onclick = () => { l.splice(1, 6, ...preset.leveller_defaults.slice(1)); update(); showLeveller(preset); };
+  $('levelleron').checked = l[0] === 1;
+  $('levelleron').onchange = () => { l[0] = $('levelleron').checked ? 1 : 0; update(); showLeveller(preset); showSliders(preset); };
+  const slider = (index, options) => control({ value: l[index], disabled: !l[0], ...options }, v => { l[index] = v; update(); });
+  $('leveller').replaceChildren(
+    slider(3, { label: 'Raise quiet sound', min: 0, max: 180, step: 5, scale: 10, unit: 'dB', hint: 'More makes speech louder, and background noise too.' }),
+    slider(2, { label: 'Hold back loud sound', min: 10, max: 100, step: 5, scale: 10, unit: ': 1', hint: 'Higher keeps explosions closer to the level of speech.' }));
+  $('levellermore').replaceChildren(
+    slider(1, { label: 'Loud starts at', min: -600, max: -100, step: 10, scale: 10, unit: 'dB', hint: 'Sound above this level is held back.' }),
+    slider(4, { label: 'Ignore sound below', min: -960, max: -400, step: 10, scale: 10, unit: 'dB', hint: 'So that hiss is not raised.' }),
+    slider(5, { label: 'Turn down within', min: 1, max: 200, unit: 'ms' }),
+    slider(6, { label: 'Come back up within', min: 20, max: 3000, step: 10, unit: 'ms', hint: 'Longer is calmer, shorter follows speech faster.' }));
+}
+
+function presetSelect(value, label, onChange) {
+  const s = el('select');
+  s.append(...settings.presets.map((p, i) => el('option', { value: i, textContent: p.name, selected: i === value })));
+  s.setAttribute('aria-label', label);
+  s.onchange = () => onChange(+s.value);
+  return s;
+}
+
+function showDevices() {
+  if ($('devices').contains(document.activeElement) && document.activeElement.type === 'text') return; // Being typed in
+  const rows = settings.devices.map(d => {
+    const shown = deviceName(d.address);
+    const name = el('input', { type: 'text', value: d.label, placeholder: d.name || 'Give it a name', maxLength: 15 });
+    name.setAttribute('aria-label', 'Name of ' + shown);
+    name.onchange = () => { d.label = name.value.replace(/[^ !#-\[\]-~]/g, ''); name.value = d.label; change(`@label ${d.address} ${d.label}`).then(showAll); };
+    const tags = d.address === source ? el('span', { className: 'tag now', textContent: 'Connected' }) : d.paired ? '' : el('span', { className: 'tag', textContent: 'Not paired any more' });
+    const pick = el('input', { type: 'checkbox', checked: d.preferred, disabled: !d.paired });
+    pick.setAttribute('aria-label', `Connect to ${shown} by default`);
+    pick.onchange = () => change('@prefer ' + (pick.checked ? d.address : 'none')).then(refreshDevices); // At most one
+    const link = el('button', { textContent: d.address === connecting ? 'Connecting\u2026' : d.address === source ? 'Disconnect' : 'Connect',
+      disabled: !d.paired || connecting !== '' });
+    link.setAttribute('aria-label', `${link.textContent} ${shown}`);
+    link.onclick = () => {
+      if (d.address === source) { link.disabled = true; change('@disconnect'); return; }
+      change('@connect ' + d.address);
+      connecting = d.address; // Until the next status says otherwise
+      showDevices();
+    };
+    const remove = el('button', { textContent: 'Remove' });
+    remove.setAttribute('aria-label', 'Remove ' + shown);
+    remove.onclick = () => askRemove(d, shown);
+    return el('tr', {}, el('td', {}, name, tags), el('td', { className: 'address', textContent: d.address }),
+      el('td', {}, presetSelect(d.preset, 'Preset for ' + shown, v => change(`@source ${d.address} ${v}`).then(reload).catch(() => {}))),
+      el('td', { className: 'pick' }, pick), el('td', { className: 'actions' }, link, remove));
+  });
+  rows.push(el('tr', {}, el('td', { textContent: 'New devices' }), el('td', { className: 'address' }),
+    el('td', {}, presetSelect(settings.default, 'Preset for new devices', v => change('@default ' + v).then(reload).catch(() => {}))), el('td'), el('td')));
+  $('devices').replaceChildren(...rows);
+}
+
+// ---- Response curve: the same formulas as src/audio/dsp.cpp (Audio EQ Cookbook), at 44.1 kHz ----
+
+function bandDb([type, frequency, gain, q], f) {
+  if (type === OFF) return 0;
+  const w0 = 2 * Math.PI * Math.min(frequency, 44100 * .45) / 44100, cos = Math.cos(w0), alpha = Math.sin(w0) / (2 * q / 100), a = Math.pow(10, gain / 400);
+  let b, d;
+  if (type === PEAK) { b = [1 + alpha * a, -2 * cos, 1 - alpha * a]; d = [1 + alpha / a, -2 * cos, 1 - alpha / a]; }
+  else if (type === HIGH_PASS) { b = [(1 + cos) / 2, -(1 + cos), (1 + cos) / 2]; d = [1 + alpha, -2 * cos, 1 - alpha]; }
+  else {
+    const m = type === LOW_SHELF ? 1 : -1, c = m * cos, r = 2 * Math.sqrt(a) * alpha;
+    b = [a * (a + 1 - (a - 1) * c + r), m * 2 * a * (a - 1 - (a + 1) * c), a * (a + 1 - (a - 1) * c - r)];
+    d = [a + 1 + (a - 1) * c + r, m * -2 * (a - 1 + (a + 1) * c), a + 1 + (a - 1) * c - r];
+  }
+  const w = 2 * Math.PI * f / 44100;
+  const power = ([x, y, z]) => (x + y * Math.cos(w) + z * Math.cos(2 * w)) ** 2 + (y * Math.sin(w) + z * Math.sin(2 * w)) ** 2;
+  return 10 * Math.log10(Math.max(power(b), 1e-12) / power(d));
+}
+
+const PLOT = { width: 848, height: 240, left: 44, right: 12, top: 10, bottom: 24, max: 18 };
+const plotX = f => PLOT.left + (PLOT.width - PLOT.left - PLOT.right) * Math.log(f / 20) / Math.log(1000);
+const plotY = d => PLOT.top + (PLOT.height - PLOT.top - PLOT.bottom) * (PLOT.max - Math.max(-PLOT.max, Math.min(PLOT.max, d))) / (2 * PLOT.max);
+const totalDb = f => { const p = settings.presets[selected]; return p.preamp / 10 + p.bands.reduce((sum, b) => sum + bandDb(b, f), 0); };
+
+function svg(tag, attributes, text) {
+  const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(attributes)) e.setAttribute(k, v);
+  if (text) e.textContent = text;
+  return e;
+}
+
+function drawCurve() {
+  const s = svg('svg', { viewBox: `0 0 ${PLOT.width} ${PLOT.height}`, role: 'img', 'aria-label': 'Frequency response of this preset. The filters below list the same settings as numbers.' });
+  for (const d of [-12, -6, 0, 6, 12]) {
+    s.append(svg('line', { x1: PLOT.left, x2: PLOT.width - PLOT.right, y1: plotY(d), y2: plotY(d), stroke: d ? 'var(--grid)' : 'var(--muted)', 'stroke-width': 1 }),
+             svg('text', { x: PLOT.left - 8, y: plotY(d) + 4, 'text-anchor': 'end' }, d > 0 ? '+' + d : d < 0 ? '\u2212' + -d : '0 dB'));
+  }
+  for (const f of [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000]) {
+    s.append(svg('line', { x1: plotX(f), x2: plotX(f), y1: PLOT.top, y2: PLOT.height - PLOT.bottom, stroke: 'var(--grid)', 'stroke-width': 1 }),
+             svg('text', { x: plotX(f), y: PLOT.height - 6, 'text-anchor': f === 20000 ? 'end' : 'middle' }, hz(f)));
+  }
+  let path = '';
+  for (let i = 0; i <= 260; i++) { const f = 20 * Math.pow(1000, i / 260); path += (i ? 'L' : 'M') + plotX(f).toFixed(1) + ' ' + plotY(totalDb(f)).toFixed(1); }
+  s.append(svg('path', { d: path, fill: 'none', stroke: 'var(--accent)', 'stroke-width': 2, 'stroke-linejoin': 'round' }));
+  const cross = svg('line', { y1: PLOT.top, y2: PLOT.height - PLOT.bottom, stroke: 'var(--muted)', 'stroke-width': 1, visibility: 'hidden' });
+  const dot = svg('circle', { r: 4, fill: 'var(--accent)', stroke: 'var(--surface)', 'stroke-width': 2, visibility: 'hidden' });
+  s.append(cross, dot);
+  const tip = el('div', { id: 'tip', hidden: true });
+  s.onpointermove = e => {
+    const box = s.getBoundingClientRect(), x = (e.clientX - box.left) * PLOT.width / box.width;
+    const f = Math.round(Math.max(20, Math.min(20000, 20 * Math.pow(1000, (x - PLOT.left) / (PLOT.width - PLOT.left - PLOT.right)))));
+    const d = totalDb(f), px = plotX(f);
+    cross.setAttribute('x1', px); cross.setAttribute('x2', px);
+    dot.setAttribute('cx', px); dot.setAttribute('cy', plotY(d));
+    cross.setAttribute('visibility', 'visible'); dot.setAttribute('visibility', 'visible');
+    tip.replaceChildren(el('strong', { textContent: db(Math.round(d * 10)) }), ' at ' + hz(roundFrequency(f)));
+    tip.hidden = false;
+    const left = px * box.width / PLOT.width;
+    tip.style.left = left > box.width / 2 ? '' : left + 12 + 'px';
+    tip.style.right = left > box.width / 2 ? box.width - left + 12 + 'px' : '';
+  };
+  s.onpointerleave = () => { cross.setAttribute('visibility', 'hidden'); dot.setAttribute('visibility', 'hidden'); tip.hidden = true; };
+  $('plot').replaceChildren(s, tip);
+}
+
+// ---- Buttons ----
+
+let chooseAgain = false;      // The device chosen before didn't work
+let stayDisconnected = false; // Disconnected with the button: until it is pressed again
+$('connect').onclick = async () => {
+  if (port) return leave();
+  stayDisconnected = false;
+  try {
+    const known = await navigator.serial.getPorts(); // Chosen before and plugged in
+    if (known.length === 1 && !chooseAgain) await connect(known[0]);
+    else await connect(await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x2e8a }] }));
+    chooseAgain = !port;
+  }
+  catch (e) { if (e.name !== 'NotFoundError') showMessage('Connecting failed: ' + e.message); } // NotFoundError: none chosen
+};
+$('save').onclick = () => change('@save');
+$('undo').onclick = () => change('@undo').then(reload).catch(() => {});
+$('factory').onclick = () => change('@factory ' + selected).then(reload).catch(() => {});
+$('rename').onclick = () => {
+  const name = prompt('Name for this preset (up to 11 characters)', settings.presets[selected].name);
+  const clean = (name || '').replace(/[^ !#-\[\]-~]/g, '').replace(/@/g, '').trim().slice(0, 11);
+  if (clean) change(`@name ${selected} ${clean}`).then(reload).catch(() => {});
+};
+window.onbeforeunload = e => { if (port && !$('bar').hidden) e.preventDefault(); };
+
+if (!navigator.serial) {
+  $('connect').disabled = true;
+  showMessage('This browser cannot use USB serial devices. Open this page in Chrome or Edge on a computer.');
+} else {
+  // A device that was chosen before connects by itself: when the page opens, and when it is plugged in or restarts
+  navigator.serial.getPorts().then(ports => { if (ports.length === 1) connect(ports[0]); });
+  navigator.serial.addEventListener('connect', async e => {
+    for (let i = 0; i < 4 && !port && !stayDisconnected && !$('connect').disabled; i++) { // It may need a moment to start
+      await new Promise(r => setTimeout(r, 500));
+      if (!port && !$('connect').disabled) await connect(e.target);
+    }
+  });
+}
+</script>
+</body>
+</html>

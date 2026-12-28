@@ -4,7 +4,8 @@ cmake_minimum_required(VERSION 3.13)
 # User configurable values
 #
 
-# Debug builds' console (log output and single-key commands); release builds have none.
+# Debug builds' console (log output and single-key commands). The settings page uses the same port; release builds
+# always have it on USB.
 #   usb:  the Pico's own USB port, as a USB serial (CDC) device. picotool can also reboot it into BOOTSEL.
 #   uart: UART0, GP0 TX / GP1 RX, 115200 baud, through a USB-serial adapter.
 set(DEBUG_STDIO "usb" CACHE STRING "Debug console: usb or uart")
@@ -50,9 +51,16 @@ target_sources(${target_name} PRIVATE
     src/power_ctrl.cpp
     src/button.cpp
     src/bootsel_button.cpp
+    src/cpu_load.cpp
+    src/settings.cpp
+    src/device_names.cpp
     src/audio/audio_out.cpp
+    src/audio/dsp.cpp
     src/bt/bt.cpp
 )
+
+# Also fast in debug builds, which would otherwise not keep up with the audio
+set_source_files_properties(src/audio/dsp.cpp PROPERTIES COMPILE_OPTIONS "-O3")
 
 pico_generate_pio_header(${target_name} ${CMAKE_CURRENT_LIST_DIR}/src/audio/i2s_out.pio)
 
@@ -80,6 +88,12 @@ target_compile_definitions(${target_name} PRIVATE
     USE_PICO_W # led.cpp: the LED is on the CYW43
     PRODUCT_STRING=\"audio-switch\"
     VERSION_STRING=\"${VERSION_STRING}\"
+    USBD_PRODUCT=\"Audio\ Switch\"
+    # 200 MHz, the fastest the RP2040 is specified for: the equalizer needs it. The SDK also raises the core voltage.
+    # The radio's bus stays near its usual speed, at 33 MHz (the default divider, 2, would make it 50 MHz, its limit).
+    SYS_CLK_MHZ=200
+    CYW43_PIO_CLOCK_DIV_INT=3
+    PICO_CORE1_STACK_SIZE=0x1000 # All of its scratch bank: interrupts, BTstack and the settings share this stack
 )
 
 if(AUDIO_SWITCH_DEBUG)
@@ -99,7 +113,26 @@ if(AUDIO_SWITCH_DEBUG)
     message(STATUS "Debug console: ${DEBUG_STDIO}")
 else()
     pico_enable_stdio_uart(${target_name} 0)
-    pico_enable_stdio_usb(${target_name} 0)
+    pico_enable_stdio_usb(${target_name} 1) # For the settings page
+endif()
+
+# With USB: also a small read-only drive that holds the settings page (src/usb.cpp has the descriptors)
+if(NOT (AUDIO_SWITCH_DEBUG AND DEBUG_STDIO STREQUAL "uart"))
+    set(settings_page ${CMAKE_CURRENT_LIST_DIR}/web/audio-switch.html)
+    target_sources(${target_name} PRIVATE src/usb.cpp src/usb_drive.cpp src/settings_page.S)
+    set_source_files_properties(src/settings_page.S PROPERTIES
+        COMPILE_DEFINITIONS "SETTINGS_PAGE_FILE=\"${settings_page}\""
+        OBJECT_DEPENDS ${settings_page}
+    )
+    file(SIZE ${settings_page} settings_page_size)
+    if(settings_page_size GREATER 127488) # usb_drive::MAX_FILE_SIZE
+        message(FATAL_ERROR "web/audio-switch.html is too large for the USB drive")
+    endif()
+    target_compile_definitions(${target_name} PRIVATE
+        PICO_STDIO_USB_USE_DEFAULT_DESCRIPTORS=0
+        CFG_TUD_MSC=1
+        CFG_TUD_MSC_EP_BUFSIZE=512
+    )
 endif()
 
 target_link_libraries(${target_name} PRIVATE

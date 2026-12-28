@@ -36,7 +36,7 @@ Output goes to `build/debug` or `build/release`. Release file names include the 
 sh tests/run_tests.sh     # from WSL or Linux, needs g++
 ```
 
-These test `power_ctrl` (when the relay switches) and `button` (debounce, short, long and very long press). Keep both modules free of Pico SDK dependencies.
+These test `power_ctrl` (when the relay switches), `button` (debounce, short, long and very long press), `audio/dsp` (equalizer response, leveller, limiter), `settings` (commands, saving), `device_names` and `usb_drive` (its contents). Keep these modules free of Pico SDK dependencies.
 
 ## Flashing and serial console
 
@@ -51,7 +51,12 @@ These test `power_ctrl` (when the relay switches) and `button` (debounce, short,
   | `p` | Open the 2-minute pairing window (same as a single click of the button) |
   | `d` | Disconnect the current Bluetooth source and pause reconnecting to the preferred device (same as a long press) |
   | `f` | Forget all pairings and disconnect the current source (same as holding the button 10 s) |
-  | `s` | Status: relay, connection, preferred device, volume, audio underruns |
+  | `s` | Status: relay, connection, preferred device, volume, audio underruns, and the load of core 1 since the last status |
+  | `e` | Next sound preset for the current source (not saved) |
+  | `b` | Equalizer benchmark: the time to process one 5.8 ms output buffer. The console pauses briefly |
 
-- **Release builds** have no console and no USB device. To flash them, or to flash anything over one, hold BOOTSEL while plugging in.
+- **Release builds** have no console, but use the same USB serial port for the settings page, so they can be reflashed over USB in the same way.
+- **USB drive:** the firmware contains `web/audio-switch.html` and shows it on a read-only drive, so rebuild and flash after changing the page. While working on it, open the file from `web/` directly. Debug builds with `DEBUG_STDIO=uart` have no USB, so no drive either.
+- **Settings commands** also work in a terminal, in both kinds of build: lines starting with `@`, such as `@get`. They are listed in `src/settings.h`.
+- Debug builds are compiled for debugging (`-Og`), so their load figures are higher than a release build's.
 - Pairings (link keys) are kept in the last two flash sectors (BTstack's flash bank). Flashing a UF2 doesn't touch them, so they survive firmware updates. Use `f` to clear them.

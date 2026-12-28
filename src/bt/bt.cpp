@@ -59,8 +59,11 @@
 #include "audio/audio_out.h"
 #include "board.h"
 #include "bootsel_button.h"
+#include "cpu_load.h"
+#include "device_names.h"
 #include "globals.h"
 #include "logger.h"
+#include "settings.h"
 
 namespace bt
 {
@@ -78,7 +81,7 @@ namespace bt
         // Class of Device: service classes Audio + Rendering, major class Audio/Video, minor class Loudspeaker
         constexpr uint32_t CLASS_OF_DEVICE = 0x240414;
 
-        enum class request_type : uint8_t { disconnect, forget_pairings, status, pairing_window };
+        enum class request_type : uint8_t { disconnect, forget_pairings, status, pairing_window, next_preset };
 
         constexpr int NUM_CHANNELS = 2;
         constexpr int BYTES_PER_FRAME = 2 * NUM_CHANNELS;
@@ -105,7 +108,10 @@ namespace bt
 
         // Preferred device (see board.h): its address in BTstack's key-value store in flash, next to the pairings
         constexpr uint32_t PREFERRED_TAG = ('A' << 24) | ('S' << 16) | ('P' << 8) | 'R';
+        constexpr uint32_t SETTINGS_TAG = ((uint32_t)'A' << 24) | ('S' << 16) | ('E' << 8) | 'T'; // Sound settings, stored likewise
         constexpr uint32_t RECONNECT_FIRST_DELAY_MS = 2000;   // First try after the stack is up
+        constexpr uint32_t NAMES_TAG = ((uint32_t)'A' << 24) | ('N' << 16) | ('A' << 8) | 'M'; // Names of paired devices, likewise
+        constexpr uint32_t NAME_REQUEST_DELAY_MS = 3000;      // After a source connected, when the connection has settled
         constexpr uint32_t AVRCP_CONNECT_DELAY_MS = 1500;     // After we connected A2DP: AVRCP, unless the source did
         constexpr uint32_t VOLUME_WAIT_MS = 2000;             // Streaming with AVRCP up this long without a volume: full scale
         constexpr uint32_t VOLUME_WAIT_NO_AVRCP_MS = 10000;   // The same when the source doesn't connect AVRCP
@@ -182,8 +188,21 @@ namespace bt
         btstack_timer_source_t g_avrcp_connect_timer;
         bd_addr_t g_preferred_addr;
         bool g_has_preferred = false;
+        bool g_no_preferred = false;              // Chosen on the settings page: none, also not the next to connect
         bool g_reconnect_paused = false;          // After a deliberate disconnect, until the preferred device connects
         bool g_preferred_unpaired_logged = false;
+        // Paired devices, as the settings page shows them
+        device_names::list g_names;
+        btstack_timer_source_t g_name_timer;
+        settings::device g_devices[device_names::MAX_DEVICES];
+        static_assert(device_names::MAX_DEVICES >= NVM_NUM_LINK_KEYS);
+        unsigned g_devices_revision = 0;
+
+        // Device to connect to because the settings page asked for it, until that has worked or failed
+        bd_addr_t g_wanted_addr;
+        bool g_wanted = false;
+        bool g_wanted_started = false;            // g_outgoing_cid is this attempt
+
         uint16_t g_outgoing_cid = 0;              // Our connection attempt in progress
         int g_acl_count = 0;                      // Baseband links up, also those without A2DP (yet, or any more)
         hci_con_handle_t g_source_con_handle = HCI_CON_HANDLE_INVALID; // Current or last source's link, kept after
@@ -213,6 +232,19 @@ namespace bt
         // The playback request being filled while SBC frames are decoded
         int16_t* g_request_buffer = nullptr;
         int g_request_frames = 0;
+
+        // Sound settings. A command arrives from core 0 as a whole line; the reply buffer belongs to core 0 while
+        // g_settings_replies holds an entry
+        static_assert(sizeof(SOUND_PRESETS) / sizeof(SOUND_PRESETS[0]) == settings::NUM_PRESETS);
+        settings::store g_settings(SOUND_PRESETS);
+        queue_t g_settings_lines;   // core 0 -> core 1
+        queue_t g_settings_replies; // core 1 -> core 0
+        char g_settings_reply[settings::store::REPLY_SIZE];
+
+        #ifdef USE_DEBUG_CONSOLE
+            uint32_t g_dry_buffers = 0;      // Output buffers completed with silence because no SBC frames were left
+            int g_lowest_frames = INT32_MAX; // Lowest number of SBC frames waiting, since the last status
+        #endif
 
         ////////////////////////////////////////////////////////////////////////////////////////////
         // Events to core 0
@@ -285,25 +317,139 @@ namespace bt
             void* context;
             g_has_preferred = get_tlv(&tlv, &context) &&
                               tlv->get_tag(context, PREFERRED_TAG, g_preferred_addr, sizeof(bd_addr_t)) == sizeof(bd_addr_t);
+            const bd_addr_t none = { };
+            g_no_preferred = g_has_preferred && bd_addr_cmp(g_preferred_addr, none) == 0;
+            if (g_no_preferred)
+                g_has_preferred = false;
             if (g_has_preferred)
                 dbg_print("bt: preferred device %s\n", bd_addr_to_str(g_preferred_addr));
         }
 
-        // The first source to connect while none is stored: the first one paired (or, with pairings made by
-        // firmware without this feature, the first one to connect after the update)
-        void adopt_preferred(const bd_addr_t addr)
+        void set_preferred(const bd_addr_t addr)
         {
-            if (g_has_preferred)
-                return;
             const btstack_tlv_t* tlv;
             void* context;
             if (!get_tlv(&tlv, &context))
                 return;
             bd_addr_copy(g_preferred_addr, addr);
             g_has_preferred = true;
+            g_no_preferred = false;
             g_preferred_unpaired_logged = false;
+            g_devices_revision++;
             tlv->store_tag(context, PREFERRED_TAG, g_preferred_addr, sizeof(bd_addr_t));
             dbg_print("bt: %s is now the preferred device\n", bd_addr_to_str(g_preferred_addr));
+        }
+
+        // The first source to connect while none is stored: the first one paired (or, with pairings made by
+        // firmware without this feature, the first one to connect after the update)
+        void adopt_preferred(const bd_addr_t addr)
+        {
+            if (!g_has_preferred && !g_no_preferred)
+                set_preferred(addr);
+        }
+
+        // Stored as an address of zeros
+        void set_no_preferred()
+        {
+            const btstack_tlv_t* tlv;
+            void* context;
+            if (!get_tlv(&tlv, &context))
+                return;
+            const bd_addr_t none = { };
+            tlv->store_tag(context, PREFERRED_TAG, none, sizeof(none));
+            g_has_preferred = false;
+            g_no_preferred = true;
+            g_devices_revision++;
+            dbg_print("bt: no preferred device from now on\n");
+        }
+
+        ////////////////////////////////////////////////////////////////////////////////////////////
+        // Names of paired devices, asked for when a device connects whose name isn't known
+        //
+
+        void load_names()
+        {
+            const btstack_tlv_t* tlv;
+            void* context;
+            static device_names::data stored; // Not on the stack, which is small
+            const int size = get_tlv(&tlv, &context) ? tlv->get_tag(context, NAMES_TAG, (uint8_t*)&stored, sizeof(stored)) : 0;
+            if (size > 0 && !g_names.load(&stored, (size_t)size))
+                dbg_print("bt: stored device names not usable\n");
+        }
+
+        void save_names()
+        {
+            const btstack_tlv_t* tlv;
+            void* context;
+            if (!get_tlv(&tlv, &context) ||
+                tlv->store_tag(context, NAMES_TAG, (const uint8_t*)&g_names.current(), sizeof(device_names::data)) != 0)
+                dbg_print("bt: saving the device names failed\n");
+        }
+
+        void request_name(btstack_timer_source_t* ts)
+        {
+            if (g_a2dp.a2dp_cid != 0 && g_names.find(g_a2dp.addr) == nullptr)
+                gap_remote_name_request(g_a2dp.addr, 2, 0); // Mode and clock offset matter only without a connection
+        }
+
+        void start_name_timer()
+        {
+            btstack_run_loop_remove_timer(&g_name_timer);
+            btstack_run_loop_set_timer_handler(&g_name_timer, request_name);
+            btstack_run_loop_set_timer(&g_name_timer, NAME_REQUEST_DELAY_MS);
+            btstack_run_loop_add_timer(&g_name_timer);
+        }
+
+        // Fills g_devices and returns how many there are
+        size_t list_paired_devices()
+        {
+            size_t count = 0;
+            btstack_link_key_iterator_t it;
+            if (!gap_link_key_iterator_init(&it))
+                return 0;
+            bd_addr_t addr;
+            link_key_t key;
+            link_key_type_t type;
+            while (count < device_names::MAX_DEVICES && gap_link_key_iterator_get_next(&it, addr, key, &type) != 0)
+            {
+                settings::device& d = g_devices[count++];
+                bd_addr_copy(d.address, addr);
+                const char* const name = g_names.find(addr);
+                d.name = name != nullptr ? name : "";
+                d.preferred = g_has_preferred && bd_addr_cmp(addr, g_preferred_addr) == 0;
+            }
+            gap_link_key_iterator_done(&it);
+            return count;
+        }
+
+        void load_settings()
+        {
+            const btstack_tlv_t* tlv;
+            void* context;
+            static settings::data stored; // Not on the stack, which is small
+            const int size = get_tlv(&tlv, &context) ? tlv->get_tag(context, SETTINGS_TAG, (uint8_t*)&stored, sizeof(stored)) : 0;
+            if (size > 0 && !g_settings.load(&stored, (size_t)size))
+                dbg_print("bt: stored sound settings not usable, using the built-in ones\n");
+        }
+
+        void save_settings()
+        {
+            const btstack_tlv_t* tlv;
+            void* context;
+            if (!get_tlv(&tlv, &context) ||
+                tlv->store_tag(context, SETTINGS_TAG, (const uint8_t*)&g_settings.saved(), sizeof(settings::data)) != 0)
+                dbg_print("bt: saving the sound settings failed\n");
+        }
+
+        const uint8_t* current_source()
+        {
+            return g_a2dp.a2dp_cid != 0 ? g_a2dp.addr : nullptr;
+        }
+
+        // Each source has its own sound preset
+        void apply_sound_preset()
+        {
+            audio_out::set_preset(g_settings.sound(g_settings.preset_for(current_source())));
         }
 
         void clear_preferred()
@@ -313,12 +459,31 @@ namespace bt
             if (get_tlv(&tlv, &context))
                 tlv->delete_tag(context, PREFERRED_TAG);
             g_has_preferred = false;
+            g_no_preferred = false;
             g_reconnect_paused = false;
+            g_devices_revision++;
         }
 
         bool is_preferred(const bd_addr_t addr)
         {
             return g_has_preferred && bd_addr_cmp(addr, g_preferred_addr) == 0;
+        }
+
+        // Its settings are gone already
+        void unpair(const uint8_t* address)
+        {
+            bd_addr_t addr;
+            bd_addr_copy(addr, address);
+            dbg_print("bt: deleting the pairing with %s\n", bd_addr_to_str(addr));
+            gap_drop_link_key_for_bd_addr(addr);
+            if (g_names.forget(addr))
+                save_names();
+            if (is_preferred(addr))
+                clear_preferred(); // The next device to connect becomes the preferred one
+            if (g_a2dp.a2dp_cid != 0 && bd_addr_cmp(addr, g_a2dp.addr) == 0)
+                gap_disconnect(g_a2dp.con_handle);
+            g_devices_revision++;
+            update_discoverable(); // Discoverable again if nothing is paired any more
         }
 
         void pause_reconnect(const char* why)
@@ -328,6 +493,84 @@ namespace bt
             g_reconnect_paused = true;
             dbg_print("bt: %s: no automatic reconnect until %s connects again or the board restarts\n", why,
                       bd_addr_to_str(g_preferred_addr));
+        }
+
+        void disconnect_source()
+        {
+            // Deliberate: stay disconnected, also from the preferred device
+            pause_reconnect("disconnect requested");
+            if (g_a2dp.a2dp_cid != 0)
+            {
+                dbg_print("bt: disconnecting %s\n", bd_addr_to_str(g_a2dp.addr));
+                gap_disconnect(g_a2dp.con_handle); // Drops A2DP and AVRCP with the link
+            }
+            else
+            {
+                dbg_print("bt: disconnect requested, but no source is connected\n");
+            }
+        }
+
+        void want_connection(const uint8_t* address)
+        {
+            if (g_wanted_started)
+                return; // One at a time
+            bd_addr_copy(g_wanted_addr, address);
+            g_wanted = true;
+        }
+
+        // Called often: starts the attempt when none to the preferred device is in progress any more. The connected
+        // source stays until it has worked, and is then replaced like by any other source that connects.
+        void connect_wanted()
+        {
+            if (!g_wanted || g_wanted_started || g_outgoing_cid != 0)
+                return;
+            if (g_a2dp.a2dp_cid != 0 && bd_addr_cmp(g_a2dp.addr, g_wanted_addr) == 0)
+            {
+                g_wanted = false; // It is connected already
+                return;
+            }
+            const uint8_t status = a2dp_sink_establish_stream(g_wanted_addr, &g_outgoing_cid);
+            dbg_print("bt: connecting to %s, as asked, status 0x%02x\n", bd_addr_to_str(g_wanted_addr), status);
+            if (status == ERROR_CODE_SUCCESS)
+            {
+                g_wanted_started = true;
+                return;
+            }
+            g_wanted = false;
+            g_outgoing_cid = 0;
+        }
+
+        void process_settings_commands()
+        {
+            char line[SETTINGS_LINE_SIZE];
+            if (!queue_is_empty(&g_settings_replies) || !queue_try_remove(&g_settings_lines, line))
+                return;
+
+            settings::live_status status = { current_source(), g_a2dp.streaming, g_source_volume,
+                                             (int)(audio_out::leveller_gain_db() * 10), (int)(cpu_load::recent_pm() / 10),
+                                             VERSION_STRING, g_devices, list_paired_devices(),
+                                             g_wanted ? g_wanted_addr : nullptr, g_devices_revision };
+            const settings::result result = g_settings.handle(line, status, g_settings_reply, sizeof(g_settings_reply));
+            if (result.sound_changed)
+                apply_sound_preset();
+            if (result.save)
+                save_settings();
+            if (result.action == settings::result::unpair)
+                unpair(result.address);
+            else if (result.action == settings::result::prefer)
+            {
+                set_preferred(result.address);
+                g_reconnect_paused = false;
+            }
+            else if (result.action == settings::result::prefer_none)
+                set_no_preferred();
+            else if (result.action == settings::result::connect)
+                want_connection(result.address);
+            else if (result.action == settings::result::disconnect)
+                disconnect_source();
+
+            const uint8_t ready = 1;
+            queue_try_add(&g_settings_replies, &ready);
         }
 
         void reconnect_tick(btstack_timer_source_t* ts)
@@ -476,6 +719,12 @@ namespace bt
                 g_sbc_frames_buffered--;
                 g_sbc_decoder->decode_signed_16(&g_sbc_decoder_context, 0, sbc_frame, frame_size);
             }
+
+            #ifdef USE_DEBUG_CONSOLE
+                if (g_request_frames > 0)
+                    g_dry_buffers++;
+                g_lowest_frames = btstack_min(g_lowest_frames, g_sbc_frames_buffered);
+            #endif
         }
 
         void handle_pcm_data(int16_t* data, int num_audio_frames, int num_channels, int sample_rate, void* context)
@@ -683,8 +932,22 @@ namespace bt
                     // BTstack has stored the new pairing by now: hide again unless the pairing window is open
                     hci_event_link_key_request_get_bd_addr(packet, address); // Same layout; BTstack's hci.c does this too
                     dbg_print("bt: paired with %s\n", bd_addr_to_str(address));
+                    g_devices_revision++;
                     update_discoverable();
                     break;
+                case HCI_EVENT_REMOTE_NAME_REQUEST_COMPLETE:
+                {
+                    constexpr uint16_t NAME_OFFSET = 9; // Header, status, address
+                    if (size <= NAME_OFFSET || hci_event_remote_name_request_complete_get_status(packet) != ERROR_CODE_SUCCESS)
+                        break;
+                    hci_event_remote_name_request_complete_get_bd_addr(packet, address);
+                    if (!g_names.learn(address, hci_event_remote_name_request_complete_get_remote_name(packet), size - NAME_OFFSET))
+                        break;
+                    dbg_print("bt: %s is \"%s\"\n", bd_addr_to_str(address), g_names.find(address));
+                    g_devices_revision++;
+                    save_names();
+                    break;
+                }
                 case HCI_EVENT_PIN_CODE_REQUEST:
                     // Legacy pairing (sources older than Bluetooth 2.1) is not supported
                     hci_event_pin_code_request_get_bd_addr(packet, address);
@@ -759,16 +1022,21 @@ namespace bt
                     incoming.outgoing = g_outgoing_cid != 0 && incoming.a2dp_cid == g_outgoing_cid;
                     if (incoming.outgoing)
                         g_outgoing_cid = 0;
+                    const bool wanted = incoming.outgoing && g_wanted_started;
+                    if (wanted)
+                        g_wanted = g_wanted_started = false;
                     if (status != ERROR_CODE_SUCCESS)
                     {
-                        if (incoming.outgoing)
+                        if (wanted)
+                            dbg_print("bt: connecting to %s failed, status 0x%02x\n", bd_addr_to_str(incoming.addr), status);
+                        else if (incoming.outgoing)
                             dbg_print("bt: preferred device not reachable (status 0x%02x), next try in %lu s\n", status,
                                       (unsigned long)(RECONNECT_INTERVAL_MS / 1000));
                         else
                             dbg_print("bt: A2DP connection failed, status 0x%02x\n", status);
                         break;
                     }
-                    if (incoming.outgoing && (g_a2dp.a2dp_cid != 0 || g_reconnect_paused))
+                    if (incoming.outgoing && !wanted && (g_a2dp.a2dp_cid != 0 || g_reconnect_paused))
                     {
                         // Another source connected, or a disconnect was asked for, while we were connecting
                         dbg_print("bt: dropping our connection to the preferred device, no longer wanted\n");
@@ -797,6 +1065,7 @@ namespace bt
                     bd_addr_copy(g_source_addr, g_a2dp.addr);
                     dbg_print("bt: A2DP connected to %s%s\n", bd_addr_to_str(g_a2dp.addr), g_a2dp.outgoing ? " (by us)" : "");
                     begin_source_volume(g_a2dp.addr);
+                    apply_sound_preset();
                     adopt_preferred(g_a2dp.addr);
                     if (is_preferred(g_a2dp.addr) && g_reconnect_paused)
                     {
@@ -805,6 +1074,7 @@ namespace bt
                     }
                     if (g_a2dp.outgoing)
                         start_avrcp_connect_timer();
+                    start_name_timer();
                     push_event(event_type::connected);
                     set_pairing_window(false); // A source connected: the window has done its job
                     break;
@@ -1011,6 +1281,29 @@ namespace bt
         // Requests from core 0, and audio activity reports
         //
 
+        #ifdef USE_DEBUG_CONSOLE
+        // Covers the time since the last call
+        void print_load()
+        {
+            const cpu_load::report load = cpu_load::get();
+            const audio_out::fill_stats fill = audio_out::get_fill_stats();
+            printf("cpu: core 1 %lu.%lu%% busy, peak %lu.%lu%%, over the last %lu ms\n",
+                   (unsigned long)(load.average_pm / 10), (unsigned long)(load.average_pm % 10),
+                   (unsigned long)(load.peak_pm / 10), (unsigned long)(load.peak_pm % 10), (unsigned long)load.period_ms);
+            printf("cpu: audio: %lu buffers filled, average %lu us, longest %lu us, of %lu us available\n",
+                   (unsigned long)fill.buffers, (unsigned long)fill.average_us, (unsigned long)fill.longest_us,
+                   (unsigned long)fill.buffer_us);
+            printf("cpu: audio: %lu buffers without enough data (total), SBC frames waiting: %d, lowest %d\n",
+                   (unsigned long)g_dry_buffers, g_sbc_frames_buffered, g_lowest_frames == INT32_MAX ? 0 : g_lowest_frames);
+            g_lowest_frames = INT32_MAX;
+            const int gain = (int)(audio_out::leveller_gain_db() * 10);
+            printf("cpu: audio: preset %s, leveller gain %s%d.%d dB\n", g_settings.preset_name(g_settings.preset_for(current_source())),
+                   gain < 0 ? "-" : "+", abs(gain) / 10, abs(gain) % 10);
+            cpu_load::reset(); // After printing, so the printing doesn't count
+            audio_out::reset_fill_stats();
+        }
+        #endif
+
         void print_status()
         {
             printf("bt: %s%s, volume %u/127%s, audio_out underruns %lu, last signal %lu ms ago\n",
@@ -1027,7 +1320,10 @@ namespace bt
                 printf("bt: preferred device %s, automatic reconnect %s\n", bd_addr_to_str(g_preferred_addr),
                        g_reconnect_paused ? "paused (deliberate disconnect)" : "on");
             else
-                printf("bt: no preferred device (the next device to connect becomes it)\n");
+                printf("bt: no preferred device%s\n", g_no_preferred ? "" : " (the next device to connect becomes it)");
+            #ifdef USE_DEBUG_CONSOLE
+                print_load();
+            #endif
         }
 
         void process_requests(btstack_timer_source_t* ts)
@@ -1038,22 +1334,14 @@ namespace bt
                 switch ((request_type)req)
                 {
                     case request_type::disconnect:
-                        // Deliberate: stay disconnected, also from the preferred device
-                        pause_reconnect("disconnect requested");
-                        if (g_a2dp.a2dp_cid != 0)
-                        {
-                            dbg_print("bt: disconnecting %s\n", bd_addr_to_str(g_a2dp.addr));
-                            gap_disconnect(g_a2dp.con_handle); // Drops A2DP and AVRCP with the link
-                        }
-                        else
-                        {
-                            dbg_print("bt: disconnect requested, but no source is connected\n");
-                        }
+                        disconnect_source();
                         break;
                     case request_type::forget_pairings:
                         dbg_print("bt: deleting all pairings\n");
                         gap_delete_all_link_keys();
                         clear_preferred(); // The next device to pair becomes the preferred one
+                        g_names.clear();
+                        save_names();
                         if (g_a2dp.a2dp_cid != 0)
                             gap_disconnect(g_a2dp.con_handle); // Its pairing is gone too
                         update_discoverable(); // Nothing paired any more: discoverable for setup
@@ -1064,6 +1352,14 @@ namespace bt
                     case request_type::pairing_window:
                         set_pairing_window(true);
                         break;
+                    case request_type::next_preset:
+                    {
+                        const size_t preset = (g_settings.preset_for(current_source()) + 1) % settings::NUM_PRESETS;
+                        g_settings.set_preset_for(current_source(), preset);
+                        apply_sound_preset();
+                        dbg_print("bt: sound preset %s\n", g_settings.preset_name(preset));
+                        break;
+                    }
                 }
             }
 
@@ -1075,7 +1371,10 @@ namespace bt
                 push_event(event_type::bootsel, bootsel ? 1 : 0);
             }
 
+            process_settings_commands();
+            connect_wanted();
             check_source_volume();
+            cpu_load::sample();
 
             // Close the pairing window when it runs out
             if (g_pairing_window && (int32_t)(btstack_run_loop_get_time_ms() - g_pairing_window_end_ms) >= 0)
@@ -1174,6 +1473,8 @@ namespace bt
     {
         queue_init(&g_events, sizeof(event_t), EVENT_QUEUE_LEN);
         queue_init(&g_requests, sizeof(uint8_t), REQUEST_QUEUE_LEN);
+        queue_init(&g_settings_lines, SETTINGS_LINE_SIZE, 4);
+        queue_init(&g_settings_replies, sizeof(uint8_t), 1);
     }
 
     void main()
@@ -1201,15 +1502,20 @@ namespace bt
         set_volume(DEFAULT_VOLUME, false);
 
         setup();
+        load_settings();
+        load_names();
+        apply_sound_preset();
         load_preferred(); // The key-value store is up since cyw43_arch_init(): known before the first status request
 
         btstack_run_loop_set_timer_handler(&g_request_timer, process_requests);
         btstack_run_loop_set_timer(&g_request_timer, REQUEST_POLL_MS);
         btstack_run_loop_add_timer(&g_request_timer);
 
+        cpu_load::calibrate();
+
         hci_power_control(HCI_POWER_ON);
 
-        btstack_run_loop_execute(); // Blocking
+        cpu_load::run(); // Blocking. BTstack runs in interrupts, so btstack_run_loop_execute() would only wait here
     }
 
     bool get_event(event_t* ev)
@@ -1235,5 +1541,29 @@ namespace bt
     bool request_status()
     {
         return queue_request(request_type::status);
+    }
+
+    bool request_settings(const char* line)
+    {
+        char entry[SETTINGS_LINE_SIZE] = { };
+        strncpy(entry, line, sizeof(entry) - 1);
+        return queue_try_add(&g_settings_lines, entry);
+    }
+
+    const char* settings_reply()
+    {
+        uint8_t ready;
+        return queue_try_peek(&g_settings_replies, &ready) ? g_settings_reply : nullptr;
+    }
+
+    void settings_reply_done()
+    {
+        uint8_t ready;
+        queue_try_remove(&g_settings_replies, &ready);
+    }
+
+    bool request_next_preset()
+    {
+        return queue_request(request_type::next_preset);
     }
 }
