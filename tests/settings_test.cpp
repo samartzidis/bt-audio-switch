@@ -103,6 +103,29 @@ static void test_editing()
     CHECK(std::string(s.preset_name(5)) == "Movies");
 }
 
+static void test_voice_boost()
+{
+    settings::store s = with_custom();
+    CHECK(s.sound(1).voice_db == 0 && contains(send(s, "@get"), "\"voice\":0,\"mode\":1"));
+    CHECK(ok(send(s, "@voice 4 60")) && g_result.sound_changed && s.is_dirty() && s.sound(4).voice_db == 6);
+    CHECK(contains(send(s, "@get"), "\"voice\":60,"));
+    CHECK(s.sound(4).preamp_db == -6); // Room for it, like for the sliders
+    CHECK(ok(send(s, "@slider 4 3 40")) && s.sound(4).preamp_db < -8.5f && s.sound(4).preamp_db > -9.5f);
+    CHECK(ok(send(s, "@leveller 4 1 -350 30 100 -650 5 300")) && s.sound(4).preamp_db == 0);
+    CHECK(ok(send(s, "@mode 4 0")) && s.sound(4).voice_db == 6 && s.sound(4).num_bands == 0); // Also with the filters
+    CHECK(ok(send(s, "@copy 4 Copy")) && s.sound(5).voice_db == 6);
+    CHECK(ok(send(s, "@factory 4")) && s.sound(4).voice_db == 0);
+    for (const char* bad : { "@voice 4 -5", "@voice 4 121", "@voice 0 10", "@voice 4", "@voice 6 10" })
+        CHECK(!ok(send(s, bad)));
+
+    CHECK(ok(send(s, "@save")));
+    settings::store restarted(SOUND_PRESETS);
+    CHECK(restarted.load(&s.saved(), sizeof(settings::data)) && restarted.sound(5).voice_db == 6);
+    settings::data bad = s.saved();
+    bad.presets[1].voice = -10;
+    CHECK(!restarted.load(&bad, sizeof(bad)));
+}
+
 static void test_sliders()
 {
     settings::store s = with_custom();
@@ -214,7 +237,7 @@ static void test_settings_from_version_4()
             if (variant == 1 && i == 6)
                 p.sliders[0] = -40;
             add(p.name, 12);
-            add(&p.preamp, sizeof(p) - offsetof(settings::preset, preamp));
+            add(&p.preamp, sizeof(p) - offsetof(settings::preset, preamp)); // The voice boost was a spare slider: 0
         }
         settings::source sources[8] = { };
         sources[0] = { { 0x40, 0xD1, 0x33, 0x0C, 0x36, 0xAD }, 1, 1, "PC" };
@@ -524,6 +547,7 @@ int main()
     test_factory_presets_survive_conversion();
     test_editing();
     test_sliders();
+    test_voice_boost();
     test_adding_and_removing();
     test_settings_from_version_4();
     test_bad_commands_change_nothing();

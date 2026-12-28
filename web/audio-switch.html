@@ -45,6 +45,8 @@
   #now div { min-width: 90px; }
   #now dt { color: var(--muted); font-size: 13px; }
   #now dd { margin: 0; font-variant-numeric: tabular-nums; }
+  #gaingraph svg { display: block; width: 220px; height: 44px; }
+  #load.high { color: var(--critical); font-weight: 600; }
   #presets { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; border: 0; padding: 0; }
   #presets label { border: 1px solid var(--line); border-radius: 6px; padding: 8px 16px; cursor: pointer; }
   #presets label:has(:checked) { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
@@ -148,6 +150,7 @@
       <dl id="now">
         <div><dt>Volume</dt><dd id="volume"></dd></div>
         <div><dt>Leveller now</dt><dd id="gain"></dd></div>
+        <div id="gainbox" hidden><dt>Last 30 seconds</dt><dd id="gaingraph"></dd></div>
         <div id="loadbox"><dt>Processor load</dt><dd id="load"></dd></div>
       </dl>
       <fieldset id="presets"></fieldset>
@@ -177,6 +180,7 @@
         <div id="filters"></div>
         <div class="controls" id="preamp"></div>
       </fieldset>
+      <div class="controls" id="voice"></div>
     </section>
 
     <section>
@@ -229,6 +233,7 @@ const TYPES = ['Off', 'Peak', 'Low shelf', 'High shelf', 'High-pass'];
 let port = null, writer = null, reader = null, settings = null, selected = 0, source = null, revision = null, connecting = '', closing = false;
 const queue = [];          // { key, command, resolve, reject }; a later value for the same key replaces a waiting one
 let waiting = null;        // Resolves the command in progress
+let abandon = null;        // Rejects it, when the connection ends
 let sending = false;
 
 function send(command, key = null) {
@@ -247,12 +252,20 @@ async function pump() {
     const q = queue.shift();
     try {
       const reply = new Promise((resolve, reject) => {
-        const timer = setTimeout(() => { waiting = null; reject(new Error('no answer')); }, 3000);
-        waiting = text => { clearTimeout(timer); waiting = null; resolve(text); };
+        const timer = setTimeout(() => abandon(new Error('no answer')), 3000);
+        const done = () => { clearTimeout(timer); waiting = abandon = null; };
+        waiting = text => {
+          let answer;
+          try { answer = JSON.parse(text); } catch (e) { abandon(e); return; }
+          const wanted = { '@get': 'settings', '@status': 'status' }[q.command];
+          if (wanted ? answer.t !== wanted : answer.t !== 'ok' && answer.t !== 'error') return; // Late, from before connecting
+          done(); resolve(answer);
+        };
+        abandon = error => { done(); reject(error); };
       });
       reply.catch(() => {}); // Also when the write below fails first
       await writer.write(new TextEncoder().encode(q.command + '\n'));
-      const answer = JSON.parse(await reply);
+      const answer = await reply;
       if (answer.t === 'error') throw new Error('refused: ' + q.command);
       if ('dirty' in answer) $('bar').hidden = !answer.dirty;
       q.resolve(answer);
@@ -339,8 +352,9 @@ async function disconnect(message = '') {
   closing = true;
   for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close(''); // Unplugged while it was open
   const p = port;
-  port = null; settings = null; connecting = '';
+  port = null; settings = null; connecting = ''; gains = [];
   for (const q of queue.splice(0)) q.reject(new Error('disconnected'));
+  if (abandon) abandon(new Error('disconnected')); // Otherwise the next connection would wait for it
   try { if (reader) await reader.cancel(); } catch (e) { }
   try { if (writer) writer.releaseLock(); } catch (e) { }
   writer = null;
@@ -376,10 +390,11 @@ async function reload() {
 async function poll() {
   while (port) {
     try {
+      const attempt = connecting, shown = selected;
       const status = await send('@status', 'status');
       if (!port) return;
+      if (connecting !== attempt || selected !== shown) continue; // Something was pressed meanwhile: this is from before
       const changed = (status.source || null) !== source || (status.preset !== selected && !queue.length);
-      const attempt = connecting;
       connecting = status.connecting;
       if (attempt && !connecting && status.source !== attempt)
         showMessage(`${deviceName(attempt)} did not connect. Check that it is switched on, near enough and still paired with the Audio Switch.`);
@@ -388,7 +403,7 @@ async function poll() {
       else if (status.devices !== revision) { revision = status.devices; await refreshDevices(); } // Paired, named or removed
       else showStatus(status);
     } catch (e) { if (port) showMessage('The Audio Switch is not answering.'); }
-    await new Promise(r => setTimeout(r, 400));
+    await new Promise(r => setTimeout(r, 200));
   }
 }
 
@@ -402,8 +417,35 @@ function showStatus(s) {
   $('playing').textContent = s.source ? `${s.playing ? 'Playing from' : 'Connected to'} ${deviceName(s.source)}` : 'No device connected';
   $('volume').textContent = Math.round(s.volume / 127 * 100) + '%';
   $('gain').textContent = s.playing && settings.presets[s.preset]?.leveller[0] ? db(s.gain) : 'Off';
+  showGainGraph(s);
   $('loadbox').hidden = s.load < 0;
-  $('load').textContent = s.load + '%';
+  const high = s.load >= ($('load').className ? 75 : 80); // Doesn't flicker around the limit
+  $('load').className = high ? 'high' : '';
+  $('load').textContent = s.load + '%' + (high ? ' \u26a0 Too high, sound may drop out' : '');
+}
+
+const GAIN_GRAPH = { seconds: 30, max: 180, width: 220, height: 44 }; // max: tenths of a dB, up and down
+let gains = []; // { time, gain }, gain null while nothing plays
+
+function showGainGraph(s) {
+  const on = settings.presets[s.preset]?.leveller[0] === 1, now = performance.now(), { seconds, max, width, height } = GAIN_GRAPH;
+  $('gainbox').hidden = !on;
+  if (!on) { gains = []; return; }
+  gains.push({ time: now, gain: s.playing ? s.gain : null });
+  gains = gains.filter(g => now - g.time <= seconds * 1000);
+  const x = time => (width * (1 - (now - time) / (seconds * 1000))).toFixed(1);
+  const y = gain => (height / 2 - Math.max(-max, Math.min(max, gain)) / max * (height / 2 - 1)).toFixed(1);
+  let path = '', last = null;
+  for (const g of gains) {
+    if (g.gain !== null) path += (last !== null && g.time - last < 2500 ? 'L' : 'M') + x(g.time) + ' ' + y(g.gain); // No line across a gap
+    last = g.gain !== null ? g.time : null;
+  }
+  const heard = gains.filter(g => g.gain !== null).map(g => g.gain);
+  const text = heard.length ? `Between ${db(Math.min(...heard))} and ${db(Math.max(...heard))}. Above the middle line sound is raised, below it held back.` : 'Nothing played';
+  const picture = svg('svg', { viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': 'Leveller, last 30 seconds. ' + text });
+  picture.append(svg('title', {}, text), svg('line', { x1: 0, x2: width, y1: height / 2, y2: height / 2, stroke: 'var(--muted)', 'stroke-opacity': .5, 'stroke-width': 1 }),
+    svg('path', { d: path, fill: 'none', stroke: 'var(--accent)', 'stroke-width': 1.5, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
+  $('gaingraph').replaceChildren(picture);
 }
 
 function showAll() {
@@ -420,7 +462,7 @@ function showAll() {
     : `You hear this preset for now. ${deviceName(source)} switches to ${settings.presets[own].name} the next time it connects, as set in the Devices list.`;
   $('eqtitle').textContent = 'Equalizer: ' + preset.name;
   $('rename').hidden = $('removepreset').hidden = $('factory').hidden = !editable;
-  $('factory').title = `Puts the name back to ${preset.first_name}, and the sliders and filters to ${preset.built_in ? 'the built-in ' + settings.built_in[preset.built_in] : '0'}`;
+  $('factory').title = `Puts the name back to ${preset.first_name}, and the sliders, filters and voice boost to ${preset.built_in ? 'the built-in ' + settings.built_in[preset.built_in] : '0'}`;
   $('add').disabled = settings.presets.length >= settings.max_presets;
   $('add').title = $('add').disabled ? `There can be up to ${settings.max_presets} presets. Remove one first.` : '';
   $('flathint').hidden = editable;
@@ -522,7 +564,7 @@ function control({ label, hint, min, max, step = 1, scale = 1, unit, value, from
   return box;
 }
 
-const SLIDER_HINTS = { 60: 'Deep bass', 250: 'Warmth', 1000: 'Body of voices', 3000: 'Speech clarity', 10000: 'Treble' };
+const SLIDER_HINTS = { 60: 'Bass', 250: 'Low mids', 1000: 'Mids', 3000: 'High mids', 10000: 'Treble' };
 
 function showSliders(preset) {
   const box = $('sliders'), count = settings.sliders.length;
@@ -536,16 +578,17 @@ function showSliders(preset) {
     line.setAttribute('d', 'M' + points.join('L'));
     area.setAttribute('d', `M${50 / count} 200L${points.join('L')}L${100 - 50 / count} 200Z`);
     // As settings::store::room_for() does
-    const room = Math.max(0, ...settings.sliders.map(s => Math.ceil(s.overlap.reduce((sum, part, i) => sum + part * preset.sliders[i], 0) / 100)));
+    const gains = [...preset.sliders, preset.voice];
+    const room = Math.max(0, ...settings.overlap.map(row => Math.ceil(row.reduce((sum, part, i) => sum + part * gains[i], 0) / 100)));
     $('room').textContent = preset.leveller[0] ? 'The leveller keeps loud sound within limits.'
       : room ? `Overall level lowered by ${(room / 10).toFixed(1)} dB, so raised sliders don't distort.` : 'Double-click a slider to set it to 0.';
   };
   box.replaceChildren(picture, ...[['+12', 33], ['0 dB', 126], ['\u221212', 219]].map(([text, top]) => { const e = el('span', { className: 'scale', textContent: text }); e.style.top = top + 'px'; return e; }),
     ...settings.sliders.map((s, i) => {
-      const label = s.label >= 1000 ? s.label / 1000 + ' kHz' : s.label + ' Hz';
+      const label = s >= 1000 ? s / 1000 + ' kHz' : s + ' Hz';
       const range = el('input', { type: 'range', min: -120, max: 120, step: 5, value: preset.sliders[i] });
       const value = el('output', { textContent: db(preset.sliders[i]) });
-      range.setAttribute('aria-label', `${label}, ${SLIDER_HINTS[s.label] || ''}`);
+      range.setAttribute('aria-label', `${label}, ${SLIDER_HINTS[s] || ''}`);
       const update = () => {
         preset.sliders[i] = +range.value;
         value.textContent = db(+range.value);
@@ -555,8 +598,12 @@ function showSliders(preset) {
       };
       range.oninput = update;
       range.ondblclick = () => { range.value = 0; update(); };
-      return el('div', { className: 'slider' }, value, range, el('b', { textContent: label }), el('small', { textContent: SLIDER_HINTS[s.label] || '' }));
+      return el('div', { className: 'slider' }, value, range, el('b', { textContent: label }), el('small', { textContent: SLIDER_HINTS[s] || '' }));
     }));
+  $('voice').hidden = selected === 0;
+  $('voice').replaceChildren(control({ label: 'Voice boost', min: 0, max: 120, step: 5, scale: 10, unit: 'dB', value: preset.voice,
+    hint: 'Raises voices when they stand out in the middle, as they do in most films. No effect on sound spread between the speakers.' },
+    v => { preset.voice = v; draw(); change(`@voice ${selected} ${v}`, 'voice' + selected); }));
   $('zero').onclick = () => { for (const range of box.querySelectorAll('input')) if (+range.value) { range.value = 0; range.oninput(); } };
   draw();
 }

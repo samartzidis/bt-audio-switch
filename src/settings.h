@@ -28,6 +28,7 @@
 ///   @slider <preset> <slider> <gain>
 ///   @preamp <preset> <gain>
 ///   @band <preset> <band> <type> <frequency> <gain> <q>    type: 0 off, 1 peak, 2 low shelf, 3 high shelf, 4 high-pass
+///   @voice <preset> <gain>                  voice boost, 0 or more; works with the filters and with the sliders
 ///   @leveller <preset> <on> <threshold> <ratio> <boost> <gate> <attack ms> <release ms>
 ///   @name <preset> <name>
 ///   @factory <preset>                       name and equalizer (filters, @preamp, sliders) back to what it was added as
@@ -63,14 +64,16 @@ namespace settings
     constexpr size_t NUM_SLIDERS = sizeof(SLIDERS) / sizeof(SLIDERS[0]);
     static_assert(NUM_SLIDERS <= dsp::MAX_BANDS);
 
-    /// How much of each slider's gain (columns) reaches the others' frequencies (rows), in percent. Calculated from the
-    /// filters above; used to lower the level when sliders are raised, so that loud sound has room.
-    constexpr int16_t SLIDER_OVERLAP[NUM_SLIDERS][NUM_SLIDERS] = {
-        { 91, 12, 1, 0, 0 },
-        { 4, 100, 13, 1, 0 },
-        { 0, 13, 100, 22, 0 },
-        { 0, 1, 22, 100, 3 },
-        { 0, 0, 2, 13, 85 },
+    /// How much of each slider's gain, and of the voice boost's, last (columns) reaches the others' frequencies (rows),
+    /// in percent. Calculated from the filters above and in dsp.cpp; used to lower the level when sliders are raised, so
+    /// that loud sound has room.
+    constexpr int16_t GAIN_OVERLAP[NUM_SLIDERS + 1][NUM_SLIDERS + 1] = {
+        { 91, 12, 1, 0, 0, 0 },
+        { 4, 100, 13, 1, 0, 5 },
+        { 0, 13, 100, 22, 0, 57 },
+        { 0, 1, 22, 100, 3, 80 },
+        { 0, 0, 2, 13, 85, 9 },
+        { 0, 3, 47, 73, 1, 100 },
     };
 
     /// A built-in preset (board.h)
@@ -84,7 +87,7 @@ namespace settings
     // Stored in flash as they are: only fixed-size members, no padding. Change VERSION with the layout, and convert
     // the previous one in store::load()
     constexpr uint16_t VERSION = 5;
-    constexpr size_t MAX_SLIDERS = 10; // Room for more later
+    constexpr size_t MAX_SLIDERS = 9; // Room for more later
     static_assert(NUM_SLIDERS <= MAX_SLIDERS);
 
     struct band
@@ -105,6 +108,7 @@ namespace settings
         int16_t leveller[7];  // On, threshold, ratio, boost, gate (tenths), attack ms, release ms
         int16_t use_sliders;  // 0: preamp and bands, 1: sliders
         int16_t sliders[MAX_SLIDERS]; // Tenths of a dB
+        int16_t voice;        // Tenths of a dB. Was a spare slider before, always 0
     };
 
     struct source
@@ -123,7 +127,7 @@ namespace settings
         preset presets[MAX_PRESETS]; // All zeros after the last one
         source sources[NUM_SOURCES]; // Most recently added first
     };
-    static_assert(sizeof(data) == 6 + MAX_PRESETS * (2 * 12 + 2 + 2 + NUM_BANDS * 8 + 14 + 2 + MAX_SLIDERS * 2) + NUM_SOURCES * 24);
+    static_assert(sizeof(data) == 6 + MAX_PRESETS * (2 * 12 + 2 + 2 + NUM_BANDS * 8 + 14 + 2 + MAX_SLIDERS * 2 + 2) + NUM_SOURCES * 24);
 
     constexpr size_t BLUETOOTH_NAME_SIZE = 25; // With the 0 at the end
 
@@ -200,7 +204,7 @@ namespace settings
         void convert(const struct data_v4& old, data& to) const;
         void remove_preset(size_t index);
         void keep_active(const uint8_t* source);
-        static int16_t room_for(const int16_t* sliders);
+        static int16_t room_for(const preset& p);
         size_t write_settings(const live_status& status, char* reply, size_t size) const;
 
         const factory_preset* factory_;

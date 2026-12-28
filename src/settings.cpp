@@ -18,7 +18,7 @@ namespace settings
         band bands[NUM_BANDS];
         int16_t leveller[7];
         int16_t use_sliders;
-        int16_t sliders[MAX_SLIDERS];
+        int16_t sliders[10];
     };
     struct data_v4
     {
@@ -41,6 +41,7 @@ namespace settings
         constexpr range FREQUENCY = { 20, 20000 };
         constexpr range GAIN = { -120, 120 };
         constexpr range Q = { 10, 1000 };
+        constexpr range VOICE = { 0, 120 };
         constexpr range PREAMP = { -240, 120 };
         constexpr range LEVELLER[7] = { { 0, 1 }, { -600, 0 }, { 10, 200 }, { 0, 180 }, { -960, -200 }, { 1, 200 }, { 20, 3000 } };
 
@@ -208,6 +209,7 @@ namespace settings
         result.use_sliders = f.use_sliders;
         for (size_t i = 0; i < NUM_SLIDERS; i++)
             result.sliders[i] = (int16_t)lroundf(f.sliders[i] * 10);
+        result.voice = (int16_t)lroundf(p.voice_db * 10);
         return result;
     }
 
@@ -221,7 +223,7 @@ namespace settings
             ok = ok && LEVELLER[i].contains(p.leveller[i]);
         for (const int16_t gain : p.sliders)
             ok = ok && GAIN.contains(gain);
-        return ok && (p.use_sliders == 0 || p.use_sliders == 1);
+        return ok && VOICE.contains(p.voice) && (p.use_sliders == 0 || p.use_sliders == 1);
     }
 
     bool store::load(const void* stored, size_t size)
@@ -279,6 +281,7 @@ namespace settings
             memcpy(p.leveller, from.leveller, sizeof(p.leveller));
             p.use_sliders = from.use_sliders;
             memcpy(p.sliders, from.sliders, sizeof(p.sliders));
+            p.voice = 0; // It had none
 
             const bool in_use = old.default_preset == i ||
                 std::any_of(std::begin(old.sources), std::end(old.sources), [i](const source& s) { return s.used && s.preset == i; });
@@ -389,9 +392,10 @@ namespace settings
         dsp::preset result = { };
         result.name = p.name;
         result.preamp_db = p.preamp / 10.0f;
+        result.voice_db = p.voice / 10.0f;
         if (p.use_sliders)
         {
-            result.preamp_db = p.leveller[0] ? 0 : -room_for(p.sliders) / 10.0f; // The leveller's limiter makes room itself
+            result.preamp_db = p.leveller[0] ? 0 : -room_for(p) / 10.0f; // The leveller's limiter makes room itself
             for (size_t i = 0; i < NUM_SLIDERS; i++)
                 if (p.sliders[i] != 0)
                     result.bands[result.num_bands++] = { SLIDERS[i].type, (float)SLIDERS[i].frequency_hz, p.sliders[i] / 10.0f, SLIDERS[i].q / 100.0f };
@@ -409,15 +413,15 @@ namespace settings
         return result;
     }
 
-    // The largest boost the sliders add up to, in tenths of a dB
-    int16_t store::room_for(const int16_t* sliders)
+    // The largest boost the sliders and the voice boost add up to, in tenths of a dB
+    int16_t store::room_for(const preset& p)
     {
         int highest = 0;
-        for (size_t row = 0; row < NUM_SLIDERS; row++)
+        for (const auto& row : GAIN_OVERLAP)
         {
-            int sum = 0;
+            int sum = p.voice * row[NUM_SLIDERS];
             for (size_t i = 0; i < NUM_SLIDERS; i++)
-                sum += sliders[i] * SLIDER_OVERLAP[row][i];
+                sum += p.sliders[i] * row[i];
             highest = std::max(highest, (sum + 99) / 100);
         }
         return (int16_t)highest;
@@ -429,12 +433,11 @@ namespace settings
         w.add("@{\"t\":\"settings\",\"default\":%u,\"dirty\":%s,\"bluetooth_name\":\"%s\",\"sliders\":[", current_.default_preset,
               is_dirty() ? "true" : "false", bluetooth_name_[0] != '\0' ? bluetooth_name_ : status.built_in_name);
         for (size_t i = 0; i < NUM_SLIDERS; i++)
-        {
-            w.add("%s{\"label\":%d,\"overlap\":[", i == 0 ? "" : ",", SLIDERS[i].label_hz);
-            for (size_t j = 0; j < NUM_SLIDERS; j++)
-                w.add("%s%d", j == 0 ? "" : ",", SLIDER_OVERLAP[i][j]);
-            w.add("]}");
-        }
+            w.add("%s%d", i == 0 ? "" : ",", SLIDERS[i].label_hz);
+        w.add("],\"overlap\":[");
+        for (size_t i = 0; i <= NUM_SLIDERS; i++)
+            for (size_t j = 0; j <= NUM_SLIDERS; j++)
+                w.add("%s%d%s", j > 0 ? "," : i > 0 ? ",[" : "[", GAIN_OVERLAP[i][j], j == NUM_SLIDERS ? "]" : "");
         w.add("],\"max_presets\":%u,\"built_in\":[", (unsigned)MAX_PRESETS);
         for (size_t i = 0; i < NUM_BUILT_IN; i++)
             w.add("%s\"%s\"", i == 0 ? "" : ",", factory_[i].sound.name);
@@ -453,7 +456,7 @@ namespace settings
             w.add("],\"leveller_defaults\":[");
             for (size_t j = 0; j < 7; j++)
                 w.add("%s%d", j == 0 ? "" : ",", factory.leveller[j]);
-            w.add("],\"mode\":%d,\"sliders\":[", p.use_sliders);
+            w.add("],\"voice\":%d,\"mode\":%d,\"sliders\":[", p.voice, p.use_sliders);
             for (size_t j = 0; j < NUM_SLIDERS; j++)
                 w.add("%s%d", j == 0 ? "" : ",", p.sliders[j]);
             w.add("]}");
@@ -622,6 +625,13 @@ namespace settings
             if (ok)
                 current_.presets[index].sliders[number] = (int16_t)gain;
         }
+        else if (p.word("voice"))
+        {
+            long gain;
+            ok = p.number(&index, EDITABLE_PRESET) && p.number(&gain, VOICE) && p.at_end();
+            if (ok)
+                current_.presets[index].voice = (int16_t)gain;
+        }
         else if (p.word("preamp"))
         {
             long gain;
@@ -665,6 +675,7 @@ namespace settings
                 p.preamp = factory.preamp;
                 std::copy(std::begin(factory.bands), std::end(factory.bands), p.bands);
                 std::copy(std::begin(factory.sliders), std::end(factory.sliders), p.sliders);
+                p.voice = factory.voice;
             }
         }
         else if (const bool copy = p.word("copy"); copy || p.word("add"))

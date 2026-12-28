@@ -267,6 +267,118 @@ static double levelled(double peak_db, double right_scale = 1, int channel = 0)
     return level_at(out, 500, 3.0, 4.0, channel);
 }
 
+static dsp::preset voice(float voice_db, dsp::leveller_settings l = NO_LEVELLER)
+{
+    dsp::preset p = eq({ }, 0, l);
+    p.voice_db = voice_db;
+    return p;
+}
+
+static void add_to(audio& a, const audio& b, double gain)
+{
+    for (size_t i = 0; i < a.size() && i < b.size(); i++)
+        a[i] = (int16_t)std::clamp<double>(a[i] + b[i] * gain, -32768, 32767);
+}
+
+static void test_voice_boost()
+{
+    dsp::processor off;
+    off.set_preset(voice(0));
+    CHECK(off.is_bypassed());
+
+    // In the middle: raised by the full amount around 2 kHz, less further away, not at all in the bass
+    for (const float db : { 3.0f, 6.0f, 12.0f })
+        for (const double f : { 60.0, 500.0, 1000.0, 2000.0, 4000.0, 12000.0 })
+        {
+            dsp::processor p;
+            p.set_preset(voice(db));
+            CHECK(!p.is_bypassed());
+            const audio out = run(p, sine(f, amplitude(-20), 1));
+            const std::complex<double> s(0, std::tan(PI * f / RATE) / std::tan(PI * 2000 / RATE));
+            const double expected = 20 * std::log10(std::abs(1.0 + (std::pow(10.0, db / 20) - 1) * (s / 0.8) / (s * s + s / 0.8 + 1.0)));
+            CHECK_NEAR(level_at(out, f, 0.5, 1), -20 + expected, 0.1);
+            CHECK_NEAR(level_at(out, f, 0.5, 1, 1), -20 + expected, 0.1);
+        }
+
+    // Opposite, on one side only, or independent in the channels: unchanged
+    for (const double right : { -1.0, 0.0 })
+    {
+        dsp::processor p;
+        p.set_preset(voice(12));
+        const audio in = sine(2000, amplitude(-20), 1, right);
+        const audio out = run(p, in);
+        CHECK_NEAR(level_at(out, 2000, 0.5, 1), -20, 0.05);
+        int difference = 0;
+        for (size_t i = 0; i < in.size(); i++)
+            difference = std::max(difference, std::abs(in[i] - out[i]));
+        CHECK(difference <= 1);
+    }
+    {
+        dsp::processor p;
+        p.set_preset(voice(12));
+        const audio in = noise(3000, 4), out = run(p, in);
+        double before = 0, after = 0;
+        for (size_t i = 0; i < in.size(); i++)
+        {
+            before += (double)in[i] * in[i];
+            after += (double)out[i] * out[i];
+        }
+        CHECK_NEAR(10 * std::log10(after / before), 0, 0.5);
+    }
+
+    // A voice over quieter, independent noise is raised almost fully; when it stops, the noise goes back
+    {
+        dsp::processor p;
+        p.set_preset(voice(6));
+        audio in = sine(2000, amplitude(-20), 2);
+        append(in, sine(2000, 0, 3));
+        add_to(in, noise(3000, 5), 1);
+        const audio out = run(p, in);
+        CHECK_NEAR(level_at(out, 2000, 1, 2), -14, 0.7);
+        double before = 0, after = 0;
+        for (size_t i = 4 * RATE * 2; i < in.size(); i++)
+        {
+            before += (double)in[i] * in[i];
+            after += (double)out[i] * out[i];
+        }
+        CHECK_NEAR(10 * std::log10(after / before), 0, 0.5);
+    }
+
+    // Quiet speech too, and nothing out of nothing
+    {
+        dsp::processor p;
+        p.set_preset(voice(6));
+        CHECK_NEAR(level_at(run(p, sine(2000, amplitude(-50), 1)), 2000, 0.5, 1), -44, 0.5);
+        const audio out = run(p, sine(1000, 0, 2));
+        CHECK(peak(out, 1) == 0);
+    }
+
+    // Loud: the limiter holds it, also with everything else at its maximum
+    for (const double f : { 1000.0, 2000.0, 3000.0 })
+    {
+        dsp::processor p;
+        dsp::preset all = eq({ { dsp::band_type::peak, 2000, 12, 0.7f }, { dsp::band_type::peak, 3000, 12, 0.7f } }, 12, LEVELLER);
+        all.voice_db = 12;
+        p.set_preset(all);
+        const audio out = run(p, sine(f, 32767, 0.5));
+        CHECK(peak(out) <= 32767 && peak(out, 0.2) <= amplitude(-0.8));
+        CHECK(level_at(out, f, 0.2, 0.5) > -12);
+    }
+
+    // Switching it on while playing doesn't click: no step larger than the boosted sine's own
+    {
+        dsp::processor p;
+        p.set_preset(eq({ }, 0, LEVELLER));
+        audio out = run(p, sine(200, amplitude(-20), 1.0));
+        p.set_preset(voice(12, LEVELLER));
+        const audio more = run(p, sine(200, amplitude(-20), 1.0));
+        int step = 0;
+        for (size_t i = 2; i < more.size(); i += 2)
+            step = std::max(step, std::abs(more[i] - more[i - 2]));
+        CHECK(step < 2 * 2 * PI * 200 / RATE * amplitude(-20 + 10));
+    }
+}
+
 static void test_leveller_curve()
 {
     CHECK_NEAR(levelled(-45), -35, 0.3);                       // Quiet speech: the full boost
@@ -330,6 +442,7 @@ int main()
     test_silence_after_sound_is_silent();
     test_overload_does_not_wrap();
     test_limiter();
+    test_voice_boost();
     test_leveller_curve();
     test_leveller_keeps_stereo_balance();
     test_leveller_timing();
