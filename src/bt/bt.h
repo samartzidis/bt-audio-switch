@@ -40,7 +40,7 @@ namespace bt
     bool request_pairing_window();  // Be discoverable for PAIRING_WINDOW_MS (otherwise only while nothing is paired)
     bool request_forget_pairings(); // Delete all stored link keys and disconnect the current source
     bool request_status();          // Print the connection and audio state (debug builds)
-    bool request_next_preset();     // Switch the current source to the next sound preset (not saved)
+    bool request_next_preset();     // Use the next sound preset, until a source connects
     bool request_settings(const char* line); // A command from the settings page (settings.h)
 
     /// Core 0: the reply to a settings command, or nullptr. Call settings_reply_done() after using it; until then the

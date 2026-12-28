@@ -111,6 +111,7 @@ namespace bt
         constexpr uint32_t SETTINGS_TAG = ((uint32_t)'A' << 24) | ('S' << 16) | ('E' << 8) | 'T'; // Sound settings, stored likewise
         constexpr uint32_t RECONNECT_FIRST_DELAY_MS = 2000;   // First try after the stack is up
         constexpr uint32_t NAMES_TAG = ((uint32_t)'A' << 24) | ('N' << 16) | ('A' << 8) | 'M'; // Names of paired devices, likewise
+        constexpr uint32_t LOCAL_NAME_TAG = ((uint32_t)'A' << 24) | ('L' << 16) | ('N' << 8) | 'M'; // Our own name, if changed
         constexpr uint32_t NAME_REQUEST_DELAY_MS = 3000;      // After a source connected, when the connection has settled
         constexpr uint32_t AVRCP_CONNECT_DELAY_MS = 1500;     // After we connected A2DP: AVRCP, unless the source did
         constexpr uint32_t VOLUME_WAIT_MS = 2000;             // Streaming with AVRCP up this long without a volume: full scale
@@ -197,6 +198,9 @@ namespace bt
         settings::device g_devices[device_names::MAX_DEVICES];
         static_assert(device_names::MAX_DEVICES >= NVM_NUM_LINK_KEYS);
         unsigned g_devices_revision = 0;
+
+        char g_local_name[settings::BLUETOOTH_NAME_SIZE] = BT_DEVICE_NAME; // BTstack keeps a pointer to it
+        static_assert(sizeof(BT_DEVICE_NAME) <= settings::BLUETOOTH_NAME_SIZE);
 
         // Device to connect to because the settings page asked for it, until that has worked or failed
         bd_addr_t g_wanted_addr;
@@ -388,6 +392,45 @@ namespace bt
                 dbg_print("bt: saving the device names failed\n");
         }
 
+        void load_local_name()
+        {
+            const btstack_tlv_t* tlv;
+            void* context;
+            char stored[settings::BLUETOOTH_NAME_SIZE];
+            const int size = get_tlv(&tlv, &context) ? tlv->get_tag(context, LOCAL_NAME_TAG, (uint8_t*)stored, sizeof(stored)) : 0;
+            if (size > 0)
+                g_settings.load_bluetooth_name(stored, (size_t)size);
+        }
+
+        // Only if it has changed: most saves don't change it
+        void save_local_name()
+        {
+            const btstack_tlv_t* tlv;
+            void* context;
+            if (!get_tlv(&tlv, &context))
+                return;
+            const char* const name = g_settings.saved_bluetooth_name();
+            char stored[settings::BLUETOOTH_NAME_SIZE] = { };
+            tlv->get_tag(context, LOCAL_NAME_TAG, (uint8_t*)stored, sizeof(stored));
+            if (memcmp(stored, name, sizeof(stored)) == 0)
+                return;
+            if (name[0] == '\0')
+                tlv->delete_tag(context, LOCAL_NAME_TAG);
+            else if (tlv->store_tag(context, LOCAL_NAME_TAG, (const uint8_t*)name, sizeof(stored)) != 0)
+                dbg_print("bt: saving our name failed\n");
+        }
+
+        // Other devices see a changed name at once
+        void apply_local_name()
+        {
+            const char* const name = g_settings.bluetooth_name()[0] != '\0' ? g_settings.bluetooth_name() : BT_DEVICE_NAME;
+            if (strcmp(name, g_local_name) == 0)
+                return;
+            snprintf(g_local_name, sizeof(g_local_name), "%s", name);
+            gap_set_local_name(g_local_name);
+            dbg_print("bt: our name is now \"%s\"\n", g_local_name);
+        }
+
         void request_name(btstack_timer_source_t* ts)
         {
             if (g_a2dp.a2dp_cid != 0 && g_names.find(g_a2dp.addr) == nullptr)
@@ -448,10 +491,10 @@ namespace bt
             return g_a2dp.a2dp_cid != 0 ? g_a2dp.addr : nullptr;
         }
 
-        // Each source has its own sound preset
+        // Each source has its own sound preset; the settings page can choose another one for now
         void apply_sound_preset()
         {
-            audio_out::set_preset(g_settings.sound(g_settings.preset_for(current_source())));
+            audio_out::set_preset(g_settings.sound(g_settings.active_preset(current_source())));
         }
 
         void clear_preferred()
@@ -551,12 +594,16 @@ namespace bt
             settings::live_status status = { current_source(), g_a2dp.streaming, g_source_volume,
                                              (int)(audio_out::leveller_gain_db() * 10), (int)(cpu_load::recent_pm() / 10),
                                              VERSION_STRING, g_devices, list_paired_devices(),
-                                             g_wanted ? g_wanted_addr : nullptr, g_devices_revision };
+                                             g_wanted ? g_wanted_addr : nullptr, g_devices_revision, BT_DEVICE_NAME };
             const settings::result result = g_settings.handle(line, status, g_settings_reply, sizeof(g_settings_reply));
             if (result.sound_changed)
                 apply_sound_preset();
+            apply_local_name();
             if (result.save)
+            {
                 save_settings();
+                save_local_name();
+            }
             if (result.action == settings::result::unpair)
                 unpair(result.address);
             else if (result.action == settings::result::prefer)
@@ -1067,6 +1114,7 @@ namespace bt
                     bd_addr_copy(g_source_addr, g_a2dp.addr);
                     dbg_print("bt: A2DP connected to %s%s\n", bd_addr_to_str(g_a2dp.addr), g_a2dp.outgoing ? " (by us)" : "");
                     begin_source_volume(g_a2dp.addr);
+                    g_settings.source_connected();
                     apply_sound_preset();
                     adopt_preferred(g_a2dp.addr);
                     if (is_preferred(g_a2dp.addr) && g_reconnect_paused)
@@ -1299,7 +1347,7 @@ namespace bt
                    (unsigned long)g_dry_buffers, g_sbc_frames_buffered, g_lowest_frames == INT32_MAX ? 0 : g_lowest_frames);
             g_lowest_frames = INT32_MAX;
             const int gain = (int)(audio_out::leveller_gain_db() * 10);
-            printf("cpu: audio: preset %s, leveller gain %s%d.%d dB\n", g_settings.preset_name(g_settings.preset_for(current_source())),
+            printf("cpu: audio: preset %s, leveller gain %s%d.%d dB\n", g_settings.preset_name(g_settings.active_preset(current_source())),
                    gain < 0 ? "-" : "+", abs(gain) / 10, abs(gain) % 10);
             cpu_load::reset(); // After printing, so the printing doesn't count
             audio_out::reset_fill_stats();
@@ -1356,8 +1404,8 @@ namespace bt
                         break;
                     case request_type::next_preset:
                     {
-                        const size_t preset = (g_settings.preset_for(current_source()) + 1) % g_settings.num_presets();
-                        g_settings.set_preset_for(current_source(), preset);
+                        const size_t preset = (g_settings.active_preset(current_source()) + 1) % g_settings.num_presets();
+                        g_settings.use_for_now(preset);
                         apply_sound_preset();
                         dbg_print("bt: sound preset %s\n", g_settings.preset_name(preset));
                         break;
@@ -1454,7 +1502,9 @@ namespace bt
             // GAP: always connectable (paired sources connect directly) as a loudspeaker, "Just Works" pairing.
             // Discoverable only while nothing is paired or the pairing window is open: update_discoverable(),
             // first called once the stack is up (BTSTACK_EVENT_STATE).
-            gap_set_local_name(BT_DEVICE_NAME);
+            load_local_name(); // The key-value store is up since cyw43_arch_init()
+            gap_set_local_name(g_local_name);
+            apply_local_name();
             gap_set_class_of_device(CLASS_OF_DEVICE);
             gap_ssp_set_io_capability(SSP_IO_CAPABILITY_NO_INPUT_NO_OUTPUT);
             gap_discoverable_control(0);

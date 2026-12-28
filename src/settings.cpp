@@ -303,6 +303,10 @@ namespace settings
         end[-1] = { };
         current_.num_presets--;
         const auto moved = [index](size_t used) { return used == index ? 0 : used > index ? used - 1 : used; };
+        if (for_now_ == (int)index)
+            for_now_ = -1;
+        else if (for_now_ > (int)index)
+            for_now_--;
         current_.default_preset = (uint16_t)moved(current_.default_preset);
         for (source& s : current_.sources)
             s.preset = (uint8_t)moved(s.preset);
@@ -310,7 +314,17 @@ namespace settings
 
     bool store::is_dirty() const
     {
-        return memcmp(&current_, &saved_, sizeof(data)) != 0; // No padding: see the static_assert
+        return memcmp(&current_, &saved_, sizeof(data)) != 0 || // No padding: see the static_assert
+               memcmp(bluetooth_name_, saved_bluetooth_name_, sizeof(bluetooth_name_)) != 0 || new_preferred_ != unchanged;
+    }
+
+    bool store::load_bluetooth_name(const char* stored, size_t size)
+    {
+        if (size != sizeof(bluetooth_name_) || !is_name(stored, size))
+            return false;
+        memcpy(bluetooth_name_, stored, size);
+        memcpy(saved_bluetooth_name_, stored, size);
+        return true;
     }
 
     source* store::find(const uint8_t* address)
@@ -336,6 +350,18 @@ namespace settings
     {
         const source* const s = address == nullptr ? nullptr : const_cast<store*>(this)->find(address);
         return s != nullptr ? s->preset : current_.default_preset;
+    }
+
+    size_t store::active_preset(const uint8_t* source) const
+    {
+        return for_now_ >= 0 ? (size_t)for_now_ : source != nullptr ? preset_for(source) : 0;
+    }
+
+    // What is heard stays the same when the connected source gets another preset
+    void store::keep_active(const uint8_t* source)
+    {
+        if (source != nullptr)
+            for_now_ = (int)active_preset(source);
     }
 
     void store::set_preset_for(const uint8_t* address, size_t preset)
@@ -400,7 +426,8 @@ namespace settings
     size_t store::write_settings(const live_status& status, char* reply, size_t size) const
     {
         writer w(reply, size);
-        w.add("@{\"t\":\"settings\",\"default\":%u,\"dirty\":%s,\"sliders\":[", current_.default_preset, is_dirty() ? "true" : "false");
+        w.add("@{\"t\":\"settings\",\"default\":%u,\"dirty\":%s,\"bluetooth_name\":\"%s\",\"sliders\":[", current_.default_preset,
+              is_dirty() ? "true" : "false", bluetooth_name_[0] != '\0' ? bluetooth_name_ : status.built_in_name);
         for (size_t i = 0; i < NUM_SLIDERS; i++)
         {
             w.add("%s{\"label\":%d,\"overlap\":[", i == 0 ? "" : ",", SLIDERS[i].label_hz);
@@ -435,11 +462,13 @@ namespace settings
         w.add("],\"devices\":[");
         bool first = true;
         const auto add = [&](const uint8_t* address, const source* s, const device* paired) {
+            const bool preferred = paired != nullptr && (new_preferred_ == unchanged ? paired->preferred :
+                new_preferred_ == a_device && memcmp(address, new_preferred_address_, sizeof(new_preferred_address_)) == 0);
             w.add("%s{\"address\":\"", first ? "" : ",");
             w.add_address(address);
             w.add("\",\"preset\":%u,\"label\":\"%s\",\"name\":\"%s\",\"paired\":%s,\"preferred\":%s}",
                   (unsigned)preset_for(address), s != nullptr ? s->name : "", paired != nullptr ? paired->name : "",
-                  paired != nullptr ? "true" : "false", paired != nullptr && paired->preferred ? "true" : "false");
+                  paired != nullptr ? "true" : "false", preferred ? "true" : "false");
             first = false;
         };
         for (size_t i = 0; i < status.num_devices; i++)
@@ -488,7 +517,7 @@ namespace settings
                     w.add_address(status.connecting);
                 w.add("\",\"playing\":%s,\"volume\":%u,\"gain\":%d,\"load\":%d,\"preset\":%u,\"devices\":%u,\"dirty\":%s}",
                       status.playing ? "true" : "false", status.volume, status.gain, status.load,
-                      (unsigned)preset_for(status.source), status.devices_revision, is_dirty() ? "true" : "false");
+                      (unsigned)active_preset(status.source), status.devices_revision, is_dirty() ? "true" : "false");
                 return r;
             }
         }
@@ -496,19 +525,25 @@ namespace settings
         {
             ok = p.number(&index, ANY_PRESET) && p.at_end();
             if (ok)
-                set_preset_for(status.source, (size_t)index);
+                use_for_now((size_t)index);
         }
         else if (p.word("default"))
         {
             ok = p.number(&index, ANY_PRESET) && p.at_end();
             if (ok)
+            {
+                keep_active(status.source);
                 set_preset_for(nullptr, (size_t)index);
+            }
         }
         else if (p.word("source"))
         {
             ok = p.address(address) && p.number(&index, ANY_PRESET) && p.at_end();
             if (ok)
+            {
+                keep_active(status.source);
                 set_preset_for(address, (size_t)index);
+            }
         }
         else if (p.word("label"))
         {
@@ -530,6 +565,8 @@ namespace settings
             {
                 remove(current_, address); // Also from the saved settings: it can't be undone
                 remove(saved_, address);
+                if (new_preferred_ == a_device && memcmp(address, new_preferred_address_, sizeof(address)) == 0)
+                    new_preferred_ = unchanged;
                 r.save = known;
                 r.action = paired ? result::unpair : result::none;
                 memcpy(r.address, address, sizeof(r.address));
@@ -541,12 +578,21 @@ namespace settings
             {
                 ok = p.at_end();
                 if (ok)
-                    r.action = result::prefer_none;
+                    new_preferred_ = std::any_of(status.devices, status.devices + status.num_devices,
+                                                 [](const device& d) { return d.preferred; }) ? no_device : unchanged;
             }
             else if ((ok = p.address(address) && p.at_end() && find_paired(status, address) != nullptr))
             {
-                r.action = prefer ? result::prefer : result::connect;
-                memcpy(r.address, address, sizeof(r.address));
+                if (prefer)
+                {
+                    new_preferred_ = find_paired(status, address)->preferred ? unchanged : a_device;
+                    memcpy(new_preferred_address_, address, sizeof(address));
+                }
+                else
+                {
+                    r.action = result::connect;
+                    memcpy(r.address, address, sizeof(r.address));
+                }
             }
         }
         else if (p.word("disconnect"))
@@ -554,6 +600,13 @@ namespace settings
             ok = p.at_end() && status.source != nullptr;
             if (ok)
                 r.action = result::disconnect;
+        }
+        else if (p.word("bluetooth"))
+        {
+            char name[BLUETOOTH_NAME_SIZE];
+            ok = p.name(name, sizeof(name));
+            if (ok)
+                memcpy(bluetooth_name_, name, sizeof(name));
         }
         else if (p.word("mode"))
         {
@@ -641,13 +694,30 @@ namespace settings
         {
             ok = p.at_end();
             if (ok)
+            {
+                if (current_.num_presets != saved_.num_presets)
+                    for_now_ = -1; // It may be another one now, or none
                 current_ = saved_;
+                memcpy(bluetooth_name_, saved_bluetooth_name_, sizeof(bluetooth_name_));
+                new_preferred_ = unchanged;
+            }
         }
         else if (p.word("save"))
         {
             ok = p.at_end();
             if (ok)
+            {
                 saved_ = current_;
+                memcpy(saved_bluetooth_name_, bluetooth_name_, sizeof(bluetooth_name_));
+                if (new_preferred_ == no_device)
+                    r.action = result::prefer_none;
+                else if (new_preferred_ == a_device && find_paired(status, new_preferred_address_) != nullptr) // Still paired
+                {
+                    r.action = result::prefer;
+                    memcpy(r.address, new_preferred_address_, sizeof(r.address));
+                }
+                new_preferred_ = unchanged;
+            }
             r.save = ok;
         }
 

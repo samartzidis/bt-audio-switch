@@ -211,7 +211,7 @@ static void run_benchmark()
 //   d   - disconnect the current source (same as a long press)
 //   f   - forget all pairings
 //   s   - status
-//   e   - next sound preset for the current source (not saved)
+//   e   - next sound preset, until a source connects
 //   b   - equalizer benchmark
 static void console_key(int c)
 {

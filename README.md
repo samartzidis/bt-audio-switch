@@ -101,7 +101,7 @@ Before connecting mains, check the relay on its own: it should click on when aud
 
 ### Pairing an Echo Dot
 
-The Pico is discoverable as "Audio Switch" while nothing is paired yet, and for 2 minutes after a single click of the button (LED double-blinking). In the Alexa app, open the Echo's device settings and choose Bluetooth Devices, then Pair A New Device. Pairing is "Just Works", with no PIN. The first device paired becomes the preferred one, which the Pico reconnects to by itself, so pair your main source first.
+The Pico is discoverable as "Audio Switch", or the name you gave it on the settings page, while nothing is paired yet, and for 2 minutes after a single click of the button (LED double-blinking). In the Alexa app, open the Echo's device settings and choose Bluetooth Devices, then Pair A New Device. Pairing is "Just Works", with no PIN. The first device paired becomes the preferred one, which the Pico reconnects to by itself, so pair your main source first.
 
 Things to check on first use:
 
@@ -115,9 +115,10 @@ The settings page changes the sound over the Pico's USB port: an equalizer, and 
 
 1. Connect the Pico's USB port to the computer. A small read-only drive named **AUDIOSWITCH** appears.
 2. Open **audio-switch.html** on that drive, press **Connect** and choose the Audio Switch (it may be listed as "USB Serial Device"). If another browser opens, use "Open with" and choose Chrome or Edge.
-3. Choose a preset and adjust it. Changes are heard at once.
+3. Choose a preset to listen to and adjust it. Changes are heard at once.
 4. For the equalizer, use the five **Sliders**, or **Advanced** for four filters with their own frequency and width. Each preset remembers both.
-5. Press **Save** to keep them after a restart. Saving can interrupt the sound briefly.
+5. In the **Devices** list, choose which preset each device uses when it connects. The preset buttons only change what you hear now, until a device connects.
+6. Press **Save** to keep them after a restart. Saving can interrupt the sound briefly.
 
 It starts with these presets:
 
@@ -130,7 +131,7 @@ You can adjust, rename and remove all of them except Flat. **Add preset** adds y
 
 Each Bluetooth device remembers its own preset and switches to it when it connects. New devices start with Flat.
 
-The **Devices** list shows all paired devices. There you can name them, connect or disconnect one, choose the default (preferred) device that the Pico reconnects to, and remove a device, which also unpairs it. All but the names and presets take effect at once, without Save. Names come from the devices themselves when they next connect.
+The **Devices** list shows all paired devices. There you can name them, connect or disconnect one, choose the default (preferred) device that the Pico reconnects to, and remove a device, which also unpairs it. Connecting, disconnecting and removing happen at once; press Save to keep the other changes. Names come from the devices themselves when they next connect. Below the list, you can change the Pico's own Bluetooth name (up to 24 characters; empty for "Audio Switch").
 
 Only one program can use the port at a time. If connecting fails, close other programs that use it.
 

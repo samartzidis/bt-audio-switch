@@ -52,7 +52,7 @@ These test `power_ctrl` (when the relay switches), `button` (debounce, short, lo
   | `d` | Disconnect the current Bluetooth source and pause reconnecting to the preferred device (same as a long press) |
   | `f` | Forget all pairings and disconnect the current source (same as holding the button 10 s) |
   | `s` | Status: relay, connection, preferred device, volume, audio underruns, and the load of core 1 since the last status |
-  | `e` | Next sound preset for the current source (not saved) |
+  | `e` | Next sound preset, until a source connects |
   | `b` | Equalizer benchmark: the time to process one 5.8 ms output buffer. The console pauses briefly |
 
 - **Release builds** have no console, but use the same USB serial port for the settings page, so they can be reflashed over USB in the same way.

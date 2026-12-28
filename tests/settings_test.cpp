@@ -188,7 +188,7 @@ static void test_adding_and_removing()
         CHECK(ok(send(s, "@add 1 Dialogue")));
     CHECK(s.num_presets() == settings::MAX_PRESETS);
     CHECK(!ok(send(s, "@add 1 One more")) && !ok(send(s, "@copy 1 One more")) && s.num_presets() == settings::MAX_PRESETS);
-    CHECK(ok(send(s, "@use 9")) && ok(send(s, "@remove 9")) && s.preset_for(nullptr) == 0);
+    CHECK(ok(send(s, "@default 9")) && ok(send(s, "@remove 9")) && s.preset_for(nullptr) == 0);
 }
 
 static void test_settings_from_version_4()
@@ -274,9 +274,9 @@ static void test_each_source_has_its_preset()
 {
     settings::store s(SOUND_PRESETS);
     CHECK(s.preset_for(PC) == 0);
-    CHECK(ok(send(s, "@use 2", PC_PLAYING)));
+    CHECK(ok(send(s, "@source 40:D1:33:0C:36:AD 2")));
     CHECK(s.preset_for(PC) == 2 && s.preset_for(ECHO) == 0 && s.preset_for(nullptr) == 0);
-    CHECK(ok(send(s, "@use 1", NOBODY))); // Without a source: the default
+    CHECK(ok(send(s, "@default 1")));
     CHECK(s.preset_for(PC) == 2 && s.preset_for(ECHO) == 1);
     CHECK(ok(send(s, "@source ac:41:6a:fa:89:03 0")));
     CHECK(s.preset_for(ECHO) == 0);
@@ -295,10 +295,45 @@ static void test_each_source_has_its_preset()
     CHECK(s.preset_for(first) == 3);
 }
 
+static void test_listening_to_a_preset_for_now()
+{
+    settings::store s(SOUND_PRESETS);
+    CHECK(ok(send(s, "@source 40:D1:33:0C:36:AD 1")) && ok(send(s, "@default 3")) && ok(send(s, "@save")));
+    CHECK(s.active_preset(PC) == 1 && s.active_preset(ECHO) == 3 && s.active_preset(nullptr) == 0);
+
+    // Heard at once, but no device's preset changes, with or without a source
+    CHECK(ok(send(s, "@use 2", PC_PLAYING)) && g_result.sound_changed && !g_result.save);
+    CHECK(s.active_preset(PC) == 2 && s.preset_for(PC) == 1 && s.preset_for(nullptr) == 3 && !s.is_dirty());
+    CHECK(contains(send(s, "@status", PC_PLAYING), "\"preset\":2,"));
+    CHECK(ok(send(s, "@use 1", NOBODY)) && s.active_preset(nullptr) == 1 && s.preset_for(nullptr) == 3 && !s.is_dirty());
+    s.source_connected();
+    CHECK(s.active_preset(PC) == 1 && s.active_preset(nullptr) == 0);
+
+    // Another preset for the connected source, or for new ones, is used from the next connection on
+    CHECK(ok(send(s, "@source 40:D1:33:0C:36:AD 3", PC_PLAYING)) && s.active_preset(PC) == 1 && s.preset_for(PC) == 3);
+    s.source_connected();
+    CHECK(s.active_preset(PC) == 3);
+    CHECK(ok(send(s, "@use 2", PC_PLAYING)) && ok(send(s, "@source 40:D1:33:0C:36:AD 0", PC_PLAYING)) && s.active_preset(PC) == 2);
+    s.source_connected();
+    settings::live_status echo_playing = PC_PLAYING; // Without a preset of its own: uses the one for new sources
+    echo_playing.source = ECHO;
+    CHECK(ok(send(s, "@default 0", echo_playing)) && s.active_preset(ECHO) == 3 && s.preset_for(ECHO) == 0);
+    s.source_connected();
+    CHECK(ok(send(s, "@source 40:D1:33:0C:36:AD 3", NOBODY)) && s.active_preset(nullptr) == 0);
+
+    // It follows its preset when others are removed
+    send(s, "@use 2", PC_PLAYING);
+    CHECK(ok(send(s, "@remove 1", PC_PLAYING)) && s.active_preset(PC) == 1 && std::string(s.preset_name(1)) == "Night" && s.preset_for(PC) == 2);
+    CHECK(ok(send(s, "@remove 1", PC_PLAYING)) && s.active_preset(PC) == 1 && std::string(s.preset_name(1)) == "Music"); // Its own again
+    send(s, "@use 0", PC_PLAYING);
+    CHECK(ok(send(s, "@undo", PC_PLAYING)) && s.active_preset(PC) == 1 && !s.is_dirty());
+    CHECK(ok(send(s, "@use 2", PC_PLAYING)) && ok(send(s, "@preamp 2 -10")) && ok(send(s, "@undo", PC_PLAYING)) && s.active_preset(PC) == 2);
+}
+
 static void test_save_undo_and_load()
 {
     settings::store s(SOUND_PRESETS);
-    send(s, "@use 2", PC_PLAYING);
+    send(s, "@source 40:D1:33:0C:36:AD 2");
     send(s, "@mode 1 0");
     send(s, "@preamp 1 -60");
     CHECK(ok(send(s, "@save")));
@@ -366,8 +401,21 @@ static void test_paired_devices()
     send(s, "@save");
 
     CHECK(ok(send(s, "@prefer 40:D1:33:0C:36:AD", status)));
+    CHECK(g_result.action == settings::result::none && !g_result.save && s.is_dirty()); // Waits for @save, but is shown
+    const std::string pc_preferred = "\"name\":\"WORKPC\",\"paired\":true,\"preferred\":true}";
+    const std::string echo_preferred = "\"name\":\"\",\"paired\":true,\"preferred\":true}";
+    CHECK(contains(send(s, "@get", status), pc_preferred) && !contains(send(s, "@get", status), echo_preferred));
+    CHECK(ok(send(s, "@undo", status)) && !s.is_dirty() && contains(send(s, "@get", status), echo_preferred));
+    CHECK(ok(send(s, "@prefer 40:D1:33:0C:36:AD", status)) && ok(send(s, "@prefer AC:41:6A:FA:89:03", status)) && !s.is_dirty());
+    send(s, "@prefer 40:D1:33:0C:36:AD", status);
+    CHECK(ok(send(s, "@save", status)) && g_result.save && !s.is_dirty());
     CHECK(g_result.action == settings::result::prefer && std::memcmp(g_result.address, PC, 6) == 0);
-    CHECK(!g_result.save && !g_result.sound_changed && !s.is_dirty());
+    CHECK(ok(send(s, "@save", status)) && g_result.action == settings::result::none); // Only once
+    send(s, "@prefer 40:D1:33:0C:36:AD", status); // Unpaired before it is saved
+    CHECK(ok(send(s, "@save", NOBODY)) && g_result.action == settings::result::none && !s.is_dirty());
+    send(s, "@prefer 40:D1:33:0C:36:AD", status);
+    CHECK(ok(send(s, "@label 40:D1:33:0C:36:AD PC", status)) && s.is_dirty());
+    send(s, "@undo", status);
     CHECK(ok(send(s, "@connect AC:41:6A:FA:89:03", status)));
     CHECK(g_result.action == settings::result::connect && std::memcmp(g_result.address, ECHO, 6) == 0);
     CHECK(!g_result.save && !g_result.sound_changed && !s.is_dirty());
@@ -375,12 +423,16 @@ static void test_paired_devices()
     CHECK(contains(send(s, "@status", status), "\"source\":\"\",\"connecting\":\"AC:41:6A:FA:89:03\""));
     CHECK(!ok(send(s, "@connect 01:02:03:04:05:06", status)));
     CHECK(ok(send(s, "@disconnect", PC_PLAYING)) && g_result.action == settings::result::disconnect && !g_result.sound_changed);
-    CHECK(ok(send(s, "@prefer none", status)) && g_result.action == settings::result::prefer_none);
-    CHECK(!g_result.save && !g_result.sound_changed && !s.is_dirty());
+    CHECK(ok(send(s, "@prefer none", status)) && g_result.action == settings::result::none && s.is_dirty());
+    CHECK(!contains(send(s, "@get", status), "\"preferred\":true"));
+    CHECK(ok(send(s, "@save", status)) && g_result.save && g_result.action == settings::result::prefer_none && !s.is_dirty());
+    CHECK(ok(send(s, "@prefer none")) && !s.is_dirty()); // There is none already
     CHECK(!ok(send(s, "@prefer 01:02:03:04:05:06", status))); // Not paired
     CHECK(g_result.action == settings::result::none);
 
     // Forgetting is for good, and saves nothing else
+    send(s, "@prefer 40:D1:33:0C:36:AD", status);
+    CHECK(s.is_dirty());
     send(s, "@preamp 1 -60");
     CHECK(ok(send(s, "@forget 40:D1:33:0C:36:AD", status)));
     CHECK(g_result.action == settings::result::unpair && g_result.save && std::memcmp(g_result.address, PC, 6) == 0);
@@ -390,6 +442,36 @@ static void test_paired_devices()
     CHECK(g_result.action == settings::result::unpair && !g_result.save);
     CHECK(ok(send(s, "@forget 01:02:03:04:05:06", status))); // Settings only
     CHECK(g_result.action == settings::result::none && g_result.save && !s.is_dirty());
+}
+
+static void test_bluetooth_name()
+{
+    settings::store s(SOUND_PRESETS);
+    settings::live_status status = NOBODY;
+    status.built_in_name = "Audio Switch";
+    const auto shown = [&](const char* name) { return contains(send(s, "@get", status), "\"bluetooth_name\":\"" + std::string(name) + "\","); };
+    CHECK(shown("Audio Switch") && s.bluetooth_name()[0] == '\0');
+
+    // Changed, undone and saved like the other settings
+    CHECK(ok(send(s, "@bluetooth Living room")) && !g_result.save && s.is_dirty() && shown("Living room"));
+    CHECK(s.saved_bluetooth_name()[0] == '\0');
+    CHECK(ok(send(s, "@undo")) && !s.is_dirty() && shown("Audio Switch"));
+    CHECK(ok(send(s, "@bluetooth Living room")) && ok(send(s, "@save")) && g_result.save && !s.is_dirty());
+    CHECK(std::string(s.saved_bluetooth_name()) == "Living room");
+    CHECK(ok(send(s, "@bluetooth Den")) && ok(send(s, "@bluetooth Living room")) && !s.is_dirty()); // Nothing left of the shorter one
+    CHECK(ok(send(s, "@bluetooth")) && s.is_dirty() && shown("Audio Switch") && std::string(s.saved_bluetooth_name()) == "Living room");
+
+    send(s, "@undo");
+    for (const std::string& bad : { std::string(25, 'x'), std::string("a\"b"), std::string("a\\b"), std::string("caf\xC3\xA9") })
+        CHECK(!ok(send(s, "@bluetooth " + bad)) && !s.is_dirty());
+    CHECK(ok(send(s, "@bluetooth " + std::string(24, 'x'))) && shown(std::string(24, 'x').c_str()));
+
+    settings::store restarted(SOUND_PRESETS);
+    char stored[settings::BLUETOOTH_NAME_SIZE] = "Kitchen";
+    CHECK(!restarted.load_bluetooth_name(stored, 10));
+    CHECK(restarted.load_bluetooth_name(stored, sizeof(stored)) && !restarted.is_dirty() && std::string(restarted.bluetooth_name()) == "Kitchen");
+    std::memset(stored, 'x', sizeof(stored)); // No end
+    CHECK(!restarted.load_bluetooth_name(stored, sizeof(stored)) && std::string(restarted.bluetooth_name()) == "Kitchen");
 }
 
 static void test_replies()
@@ -446,8 +528,10 @@ int main()
     test_settings_from_version_4();
     test_bad_commands_change_nothing();
     test_each_source_has_its_preset();
+    test_listening_to_a_preset_for_now();
     test_save_undo_and_load();
     test_paired_devices();
+    test_bluetooth_name();
     test_replies();
 
     std::printf("settings: %d checks, %d failures\n", g_checks, g_failures);

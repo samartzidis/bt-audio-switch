@@ -95,6 +95,7 @@
   td input[type=text] { width: 100%; }
   .address { font-size: 13px; color: var(--muted); white-space: nowrap; }
   #bar { display: flex; gap: 8px; align-items: center; }
+  #ownname { display: grid; grid-template-columns: auto minmax(0, 260px); gap: 6px 12px; align-items: center; border-top: 1px solid var(--grid); margin-top: 8px; padding-top: 16px; }
   .tag { display: inline-block; margin: 4px 8px 0 0; font-size: 13px; color: var(--muted); }
   .tag.now { color: var(--accent); font-weight: 600; }
   td.pick { text-align: center; }
@@ -135,6 +136,11 @@
         <thead><tr><th>Name</th><th class="address">Address</th><th>Preset</th><th class="pick">Default</th><th></th></tr></thead>
         <tbody id="devices"></tbody>
       </table>
+      <div id="ownname">
+        <label for="btname">Bluetooth name of the Audio Switch</label>
+        <input type="text" id="btname" maxlength="24" placeholder="Audio Switch" aria-describedby="btnamehint">
+        <span class="hint" id="btnamehint">What other devices see. Devices that are already paired may show the old name until you pair them again.</span>
+      </div>
     </section>
 
     <section>
@@ -405,10 +411,13 @@ function showAll() {
   const editable = selected > 0;
   $('presets').replaceChildren(...settings.presets.map((p, i) => {
     const input = el('input', { type: 'radio', name: 'preset', checked: i === selected });
-    input.onchange = async () => { selected = i; showAll(); await change('@use ' + i, 'use'); await refreshDevices(); };
+    input.onchange = () => { selected = i; showAll(); change('@use ' + i, 'use'); }; // Only what is heard now: each device keeps its own
     return el('label', {}, input, p.name);
   }));
-  $('presethint').textContent = source ? `${deviceName(source)} will use this preset from now on.` : 'This preset is used for devices that connect for the first time.';
+  const own = settings.devices.find(d => d.address === source)?.preset ?? settings.default;
+  $('presethint').textContent = !source ? 'You can adjust this preset now, and hear it when a device is connected.'
+    : own === selected ? `${deviceName(source)} uses this preset.`
+    : `You hear this preset for now. ${deviceName(source)} switches to ${settings.presets[own].name} the next time it connects, as set in the Devices list.`;
   $('eqtitle').textContent = 'Equalizer: ' + preset.name;
   $('rename').hidden = $('removepreset').hidden = $('factory').hidden = !editable;
   $('factory').title = `Puts the name back to ${preset.first_name}, and the sliders and filters to ${preset.built_in ? 'the built-in ' + settings.built_in[preset.built_in] : '0'}`;
@@ -429,12 +438,13 @@ function showAll() {
   showFilters(preset);
   showLeveller(preset);
   showDevices();
+  if (document.activeElement !== $('btname')) $('btname').value = settings.bluetooth_name;
   drawCurve();
 }
 
 function askRemoveDevice(d, shown) {
   askRemove(shown, d.paired
-    ? `This ${d.address === source ? 'disconnects and unpairs' : 'unpairs'} it now and can't be undone. To use it again, remove "Audio Switch" on that device too, then pair them again.`
+    ? `This ${d.address === source ? 'disconnects and unpairs' : 'unpairs'} it now and can't be undone. To use it again, remove "${settings.bluetooth_name}" on that device too, then pair them again.`
     : 'This removes its name and preset now and can\'t be undone.', () => change('@forget ' + d.address).then(reload).catch(() => {}));
 }
 
@@ -449,7 +459,7 @@ function askRemove(name, text, remove) {
 
 // ---- Adding and removing presets ----
 
-const cleanName = text => text.replace(/[^ !#-\[\]-~]/g, '').replace(/@/g, '').replace(/ +/g, ' ').trim().slice(0, 11);
+const cleanName = (text, length = 11) => text.replace(/[^ !#-\[\]-~]/g, '').replace(/@/g, '').replace(/ +/g, ' ').trim().slice(0, length);
 
 function freeName(name) { // "Night", or "Night 2" if there is one already
   const base = name.replace(/ \d+$/, ''), taken = n => settings.presets.some(p => p.name === n);
@@ -715,6 +725,9 @@ $('connect').onclick = async () => {
 };
 $('save').onclick = () => change('@save');
 $('undo').onclick = () => change('@undo').then(reload).catch(() => {});
+$('btname').onchange = () => { // Empty: the built-in name
+  change(`@bluetooth ${cleanName($('btname').value, 24)}`.trim()).then(() => send('@get')).then(s => { settings.bluetooth_name = $('btname').value = s.bluetooth_name; }).catch(() => {});
+};
 $('factory').onclick = () => change('@factory ' + selected).then(reload).catch(() => {});
 $('rename').onclick = () => {
   const name = prompt('Name for this preset (up to 11 characters)', settings.presets[selected].name);

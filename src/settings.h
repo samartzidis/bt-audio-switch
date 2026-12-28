@@ -15,14 +15,15 @@
 ///
 ///   @get                                    all settings, and the paired devices
 ///   @status                                 what is playing now
-///   @use <preset>                           preset for the connected source; without one, as @default
+///   @use <preset>                           listen to a preset for now, until a source connects; changes no settings
 ///   @default <preset>                       preset for sources not seen before
-///   @source <address> <preset>              preset for a source
+///   @source <address> <preset>              preset for a source, from the next time it connects
 ///   @label <address> <name>                 name shown for a source
 ///   @forget <address>                       remove a source: its preset, name and pairing, at once and for good
 ///   @connect <address>                      connect to a paired device; it replaces the connected one
 ///   @disconnect                             disconnect the connected source, without reconnecting by itself
-///   @prefer <address>                       the paired device to reconnect to by itself, or "none"; stored at once
+///   @prefer <address>                       the paired device to reconnect to by itself, or "none"; from @save on
+///   @bluetooth <name>                       the name other devices see, or the built-in one without <name>
 ///   @mode <preset> <0 or 1>                 what the equalizer uses: 0 the filters (@preamp, @band), 1 the sliders
 ///   @slider <preset> <slider> <gain>
 ///   @preamp <preset> <gain>
@@ -124,6 +125,8 @@ namespace settings
     };
     static_assert(sizeof(data) == 6 + MAX_PRESETS * (2 * 12 + 2 + 2 + NUM_BANDS * 8 + 14 + 2 + MAX_SLIDERS * 2) + NUM_SOURCES * 24);
 
+    constexpr size_t BLUETOOTH_NAME_SIZE = 25; // With the 0 at the end
+
     /// A paired device
     struct device
     {
@@ -145,13 +148,14 @@ namespace settings
         size_t num_devices = 0;
         const uint8_t* connecting = nullptr; // Address of the device being connected to because of @connect
         unsigned devices_revision = 0;   // Changes with the paired devices, their names and the preferred one
+        const char* built_in_name = "";  // Bluetooth name of the Audio Switch, unless it is changed
     };
 
     struct result
     {
         bool sound_changed; // The preset in use may have changed: apply it again
         bool save;          // Store saved() in flash
-        enum { none, unpair, prefer, prefer_none, connect, disconnect } action; // For the device with this address; right away, without saving
+        enum { none, unpair, prefer, prefer_none, connect, disconnect } action; // To carry out now, for the device with this address
         uint8_t address[6];
     };
 
@@ -167,6 +171,12 @@ namespace settings
         const data& saved() const { return saved_; }
         bool is_dirty() const;
 
+        /// The Bluetooth name of the Audio Switch, "" for the built-in one. Changed and saved with the rest, but stored
+        /// separately. All BLUETOOTH_NAME_SIZE bytes count.
+        bool load_bluetooth_name(const char* stored, size_t size);
+        const char* bluetooth_name() const { return bluetooth_name_; }
+        const char* saved_bluetooth_name() const { return saved_bluetooth_name_; }
+
         /// Carry out a command line (without the line end) and write the reply. `size` must be at least REPLY_SIZE.
         static constexpr size_t REPLY_SIZE = 8000;
         result handle(const char* line, const live_status& status, char* reply, size_t size);
@@ -174,6 +184,10 @@ namespace settings
         /// Preset used for a source, or without one if nullptr.
         size_t preset_for(const uint8_t* address) const;
         void set_preset_for(const uint8_t* address, size_t preset);
+        /// Preset to use now: the one chosen with @use, otherwise the source's own, or flat without a source.
+        size_t active_preset(const uint8_t* source) const;
+        void use_for_now(size_t preset) { for_now_ = (int)preset; }
+        void source_connected() { for_now_ = -1; }
         size_t num_presets() const { return current_.num_presets; }
         dsp::preset sound(size_t preset) const;
         const char* preset_name(size_t preset) const { return current_.presets[preset].name; }
@@ -185,11 +199,18 @@ namespace settings
         static bool is_valid(const preset& p);
         void convert(const struct data_v4& old, data& to) const;
         void remove_preset(size_t index);
+        void keep_active(const uint8_t* source);
         static int16_t room_for(const int16_t* sliders);
         size_t write_settings(const live_status& status, char* reply, size_t size) const;
 
         const factory_preset* factory_;
         data current_ = { };
         data saved_ = { };
+        char bluetooth_name_[BLUETOOTH_NAME_SIZE] = { };
+        char saved_bluetooth_name_[BLUETOOTH_NAME_SIZE] = { };
+        // The device to prefer once saved. Which one is preferred now is the caller's business (device::preferred)
+        enum { unchanged, a_device, no_device } new_preferred_ = unchanged;
+        uint8_t new_preferred_address_[6] = { };
+        int for_now_ = -1; // Chosen with @use, or -1. Not stored
     };
 }
