@@ -49,7 +49,7 @@
   #presets label { border: 1px solid var(--line); border-radius: 6px; padding: 8px 16px; cursor: pointer; }
   #presets label:has(:checked) { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
   #presets label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
-  #presets input { position: absolute; opacity: 0; }
+  #presets input { position: absolute; opacity: 0; cursor: inherit; }
   .title { display: flex; align-items: baseline; gap: 12px; }
   .title h2 { flex: 1; }
   #plot { position: relative; margin: 8px 0 16px; }
@@ -62,7 +62,7 @@
   #mode label { padding: 5px 14px; cursor: pointer; }
   #mode label:has(:checked) { background: var(--accent); color: var(--on-accent); }
   #mode label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
-  #mode input { position: absolute; opacity: 0; }
+  #mode input { position: absolute; opacity: 0; cursor: inherit; }
   #sliders { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; margin: 16px 0 12px; padding-left: 40px; }
   #sliders svg { position: absolute; left: 40px; top: 26px; width: calc(100% - 40px); height: 200px; pointer-events: none; }
   #sliders .scale { position: absolute; left: 0; width: 32px; text-align: right; font-size: 13px; color: var(--muted); transform: translateY(-50%); }
@@ -103,6 +103,9 @@
   th.pick { text-align: center; padding-right: 8px; }
   dialog { max-width: 520px; padding: 20px; background: var(--surface); color: inherit; border: 1px solid var(--line); border-radius: 10px; }
   dialog::backdrop { background: rgb(0 0 0 / .45); }
+  dialog label { display: grid; gap: 4px; flex: 1 1 200px; color: var(--muted); font-size: 13px; }
+  dialog label > * { font-size: 15px; width: 100%; }
+  dialog .buttons { flex: 1 0 100%; display: flex; gap: 8px; margin-top: 8px; }
   dialog form { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
   [hidden] { display: none !important; }
   @media (max-width: 640px) { .filter { grid-template-columns: 1fr 1fr; } .address, header:has(#bar:not([hidden])) :is(h1, #state) { display: none; } }
@@ -142,14 +145,18 @@
         <div id="loadbox"><dt>Processor load</dt><dd id="load"></dd></div>
       </dl>
       <fieldset id="presets"></fieldset>
-      <p id="presethint" style="margin:8px 0 0"></p>
+      <div class="title" style="margin-top:12px">
+        <p id="presethint" style="flex:1;margin:0"></p>
+        <button id="add">Add preset</button>
+        <button id="rename">Rename</button>
+        <button id="removepreset">Remove</button>
+      </div>
     </section>
 
     <section>
       <div class="title">
         <h2 id="eqtitle">Equalizer</h2>
-        <button id="rename">Rename</button>
-        <button id="factory" title="Put this preset's name, sliders and filters back to the built-in ones" aria-label="Defaults for the equalizer">Defaults</button>
+        <button id="factory" aria-label="Defaults for the equalizer">Defaults</button>
       </div>
       <p id="flathint">Flat leaves the sound as it is. Choose another preset to change the sound.</p>
       <fieldset id="mode" aria-label="Equalizer controls">
@@ -190,6 +197,14 @@
   <h2 id="removetitle"></h2>
   <p id="removetext"></p>
   <form method="dialog"><button value="remove" class="primary">Remove</button><button value="" autofocus>Cancel</button></form>
+</dialog>
+<dialog id="addpreset" aria-labelledby="addtitle">
+  <h2 id="addtitle">Add a preset</h2>
+  <form method="dialog">
+    <label>Start with <select id="addfrom"></select></label>
+    <label>Name <input type="text" id="addname" maxlength="11"></label>
+    <div class="buttons"><button value="add" class="primary">Add</button><button value="">Cancel</button></div>
+  </form>
 </dialog>
 
 <script>
@@ -380,7 +395,7 @@ const deviceName = address => { const d = settings.devices.find(d => d.address =
 function showStatus(s) {
   $('playing').textContent = s.source ? `${s.playing ? 'Playing from' : 'Connected to'} ${deviceName(s.source)}` : 'No device connected';
   $('volume').textContent = Math.round(s.volume / 127 * 100) + '%';
-  $('gain').textContent = s.playing && settings.presets[s.preset].leveller[0] ? db(s.gain) : 'Off';
+  $('gain').textContent = s.playing && settings.presets[s.preset]?.leveller[0] ? db(s.gain) : 'Off';
   $('loadbox').hidden = s.load < 0;
   $('load').textContent = s.load + '%';
 }
@@ -395,7 +410,10 @@ function showAll() {
   }));
   $('presethint').textContent = source ? `${deviceName(source)} will use this preset from now on.` : 'This preset is used for devices that connect for the first time.';
   $('eqtitle').textContent = 'Equalizer: ' + preset.name;
-  $('rename').hidden = $('factory').hidden = !editable;
+  $('rename').hidden = $('removepreset').hidden = $('factory').hidden = !editable;
+  $('factory').title = `Puts the name back to ${preset.first_name}, and the sliders and filters to ${preset.built_in ? 'the built-in ' + settings.built_in[preset.built_in] : '0'}`;
+  $('add').disabled = settings.presets.length >= settings.max_presets;
+  $('add').title = $('add').disabled ? `There can be up to ${settings.max_presets} presets. Remove one first.` : '';
   $('flathint').hidden = editable;
   $('eq').disabled = $('levellerset').disabled = !editable;
   const simple = editable && preset.mode === 1;
@@ -414,16 +432,65 @@ function showAll() {
   drawCurve();
 }
 
-function askRemove(d, shown) {
-  $('removetitle').textContent = `Remove ${shown}?`;
-  $('removetext').textContent = d.paired
+function askRemoveDevice(d, shown) {
+  askRemove(shown, d.paired
     ? `This ${d.address === source ? 'disconnects and unpairs' : 'unpairs'} it now and can't be undone. To use it again, remove "Audio Switch" on that device too, then pair them again.`
-    : 'This removes its name and preset now and can\'t be undone.';
+    : 'This removes its name and preset now and can\'t be undone.', () => change('@forget ' + d.address).then(reload).catch(() => {}));
+}
+
+function askRemove(name, text, remove) {
+  $('removetitle').textContent = `Remove ${name}?`;
+  $('removetext').textContent = text;
   const dialog = $('remove');
   dialog.returnValue = ''; // Escape leaves it as it is
-  dialog.onclose = () => { if (port && dialog.returnValue) change('@forget ' + d.address).then(reload).catch(() => {}); };
+  dialog.onclose = () => { if (port && dialog.returnValue) remove(); };
   dialog.showModal();
 }
+
+// ---- Adding and removing presets ----
+
+const cleanName = text => text.replace(/[^ !#-\[\]-~]/g, '').replace(/@/g, '').replace(/ +/g, ' ').trim().slice(0, 11);
+
+function freeName(name) { // "Night", or "Night 2" if there is one already
+  const base = name.replace(/ \d+$/, ''), taken = n => settings.presets.some(p => p.name === n);
+  let free = name;
+  for (let i = 2; taken(free); i++) free = `${base.slice(0, 10 - String(i).length).trim()} ${i}`;
+  return free;
+}
+
+async function changePresets(...commands) {
+  $('settings').inert = true; // The presets' numbers change: send nothing more until the page shows the new ones
+  try {
+    for (const command of commands) await change(command);
+    await reload();
+  } catch (e) { }
+  finally { $('settings').inert = false; }
+  $('presets').querySelector(':checked')?.focus();
+}
+
+$('add').onclick = () => {
+  const dialog = $('addpreset'), from = $('addfrom'), name = $('addname');
+  const choices = settings.built_in.map((n, i) => ({ text: i ? 'Built-in ' + n : 'Flat', command: '@add ' + i, name: i ? n : 'Custom' }));
+  if (selected) choices.unshift({ text: `A copy of ${settings.presets[selected].name}`, command: '@copy ' + selected, name: settings.presets[selected].name });
+  from.replaceChildren(...choices.map((c, i) => el('option', { value: i, textContent: c.text })));
+  let suggested = '';
+  from.onchange = () => { if (name.value === suggested) name.value = suggested = freeName(choices[from.value].name); }; // Keeps a typed name
+  name.value = '';
+  from.onchange();
+  dialog.returnValue = '';
+  dialog.onclose = () => {
+    if (port && dialog.returnValue) changePresets(`${choices[from.value].command} ${cleanName(name.value) || suggested}`, '@use ' + settings.presets.length);
+  };
+  dialog.showModal();
+};
+
+$('removepreset').onclick = () => {
+  const users = settings.devices.filter(d => d.preset === selected && (d.paired || d.label)).map(d => deviceName(d.address));
+  if (settings.default === selected) users.push('new devices');
+  const list = users.length > 1 ? users.slice(0, -1).join(', ') + ' and ' + users.at(-1) : users[0];
+  askRemove(settings.presets[selected].name, (list ? `It is used for ${list}, which will use Flat instead. ` : '') + 'Until you press Save, Undo all brings it back.',
+    () => changePresets('@remove ' + selected));
+};
 
 async function refreshDevices() {
   try { const s = await send('@get'); settings.devices = s.devices; settings.default = s.default; showDevices(); } catch (e) { }
@@ -557,7 +624,7 @@ function showDevices() {
     };
     const remove = el('button', { textContent: 'Remove' });
     remove.setAttribute('aria-label', 'Remove ' + shown);
-    remove.onclick = () => askRemove(d, shown);
+    remove.onclick = () => askRemoveDevice(d, shown);
     return el('tr', {}, el('td', {}, name, tags), el('td', { className: 'address', textContent: d.address }),
       el('td', {}, presetSelect(d.preset, 'Preset for ' + shown, v => change(`@source ${d.address} ${v}`).then(reload).catch(() => {}))),
       el('td', { className: 'pick' }, pick), el('td', { className: 'actions' }, link, remove));
@@ -651,7 +718,7 @@ $('undo').onclick = () => change('@undo').then(reload).catch(() => {});
 $('factory').onclick = () => change('@factory ' + selected).then(reload).catch(() => {});
 $('rename').onclick = () => {
   const name = prompt('Name for this preset (up to 11 characters)', settings.presets[selected].name);
-  const clean = (name || '').replace(/[^ !#-\[\]-~]/g, '').replace(/@/g, '').trim().slice(0, 11);
+  const clean = cleanName(name || '');
   if (clean) change(`@name ${selected} ${clean}`).then(reload).catch(() => {});
 };
 window.onbeforeunload = e => { if (port && !$('bar').hidden) e.preventDefault(); };

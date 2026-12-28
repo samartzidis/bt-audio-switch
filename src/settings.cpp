@@ -10,6 +10,25 @@
 
 namespace settings
 {
+    // Version 4, with seven fixed presets: Flat, Dialogue, Night, Music, Custom 1, Custom 2, Custom 3
+    struct preset_v4
+    {
+        char name[12];
+        int16_t preamp;
+        band bands[NUM_BANDS];
+        int16_t leveller[7];
+        int16_t use_sliders;
+        int16_t sliders[MAX_SLIDERS];
+    };
+    struct data_v4
+    {
+        uint16_t version;
+        uint16_t default_preset;
+        preset_v4 presets[7];
+        source sources[NUM_SOURCES];
+    };
+    static_assert(sizeof(data_v4) == 770 && sizeof(data_v4) != sizeof(data));
+
     namespace
     {
         struct range
@@ -24,16 +43,6 @@ namespace settings
         constexpr range Q = { 10, 1000 };
         constexpr range PREAMP = { -240, 120 };
         constexpr range LEVELLER[7] = { { 0, 1 }, { -600, 0 }, { 10, 200 }, { 0, 180 }, { -960, -200 }, { 1, 200 }, { 20, 3000 } };
-
-        // Version 3, with fewer presets: Flat, Dialogue, Night, Music, Custom
-        constexpr size_t NUM_PRESETS_V3 = 5;
-        struct data_v3
-        {
-            uint16_t version;
-            uint16_t default_preset;
-            preset presets[NUM_PRESETS_V3];
-            source sources[NUM_SOURCES];
-        };
 
         /// Splits the command into words and numbers
         class parser
@@ -165,8 +174,12 @@ namespace settings
     store::store(const factory_preset* factory) : factory_(factory)
     {
         current_.version = VERSION;
-        for (size_t i = 0; i < NUM_PRESETS; i++)
+        current_.num_presets = NUM_BUILT_IN;
+        for (size_t i = 0; i < NUM_BUILT_IN; i++)
+        {
             current_.presets[i] = from_factory(factory_[i]);
+            current_.presets[i].built_in = (int16_t)i;
+        }
         saved_ = current_;
     }
 
@@ -175,6 +188,7 @@ namespace settings
         const dsp::preset& p = f.sound;
         preset result = { };
         strncpy(result.name, p.name, sizeof(result.name) - 1);
+        memcpy(result.first_name, result.name, sizeof(result.first_name));
         result.preamp = (int16_t)lroundf(p.preamp_db * 10);
         for (size_t i = 0; i < NUM_BANDS; i++)
         {
@@ -199,7 +213,8 @@ namespace settings
 
     bool store::is_valid(const preset& p)
     {
-        bool ok = is_name(p.name, sizeof(p.name)) && PREAMP.contains(p.preamp);
+        bool ok = is_name(p.name, sizeof(p.name)) && is_name(p.first_name, sizeof(p.first_name)) &&
+                  p.built_in >= 0 && p.built_in < (int)NUM_BUILT_IN && PREAMP.contains(p.preamp);
         for (const band& b : p.bands)
             ok = ok && TYPE.contains(b.type) && FREQUENCY.contains(b.frequency_hz) && GAIN.contains(b.gain) && Q.contains(b.q);
         for (size_t i = 0; i < 7; i++)
@@ -211,21 +226,15 @@ namespace settings
 
     bool store::load(const void* stored, size_t size)
     {
-        data d = { };
-        if (size == sizeof(data_v3))
+        static data d; // Not on the stack, which is small
+        if (size == sizeof(data_v4))
         {
-            static data_v3 old; // Not on the stack, which is small
+            static data_v4 old;
             memcpy(&old, stored, sizeof(old));
-            if (old.version != 3)
+            if (old.version != 4 || old.default_preset >= std::size(old.presets) ||
+                !std::all_of(std::begin(old.sources), std::end(old.sources), [](const source& s) { return s.preset < std::size(old.presets); }))
                 return false;
-            d.version = VERSION;
-            d.default_preset = old.default_preset;
-            for (size_t i = 0; i < NUM_PRESETS; i++)
-                d.presets[i] = i < NUM_PRESETS_V3 ? old.presets[i] : from_factory(factory_[i]);
-            preset& custom = d.presets[NUM_PRESETS_V3 - 1];
-            if (strncmp(custom.name, "Custom", sizeof(custom.name)) == 0) // Not renamed: now one of several
-                memcpy(custom.name, from_factory(factory_[NUM_PRESETS_V3 - 1]).name, sizeof(custom.name));
-            std::copy(std::begin(old.sources), std::end(old.sources), d.sources);
+            convert(old, d);
         }
         else if (size == sizeof(d))
         {
@@ -235,17 +244,68 @@ namespace settings
         {
             return false;
         }
-        if (d.version != VERSION || d.default_preset >= NUM_PRESETS)
+        if (d.version != VERSION || d.num_presets < 1 || d.num_presets > MAX_PRESETS || d.default_preset >= d.num_presets)
             return false;
-        if (!std::all_of(std::begin(d.presets), std::end(d.presets), is_valid))
+        if (!std::all_of(d.presets, d.presets + d.num_presets, is_valid))
             return false;
         for (const source& s : d.sources)
-            if (s.used > 1 || s.preset >= NUM_PRESETS || !is_name(s.name, sizeof(s.name)))
+            if (s.used > 1 || s.preset >= d.num_presets || !is_name(s.name, sizeof(s.name)))
                 return false;
         d.presets[0] = from_factory(factory_[0]); // Always flat
+        std::fill(d.presets + d.num_presets, std::end(d.presets), preset{ });
         current_ = d;
         saved_ = d;
         return true;
+    }
+
+    // The custom presets are left out if they were never changed and nothing uses them
+    void store::convert(const data_v4& old, data& to) const
+    {
+        to = { };
+        to.version = VERSION;
+        std::copy(std::begin(old.sources), std::end(old.sources), to.sources);
+        const preset flat = from_factory(factory_[0]);
+        for (size_t i = 0; i < std::size(old.presets); i++)
+        {
+            const preset_v4& from = old.presets[i];
+            const bool custom = i >= NUM_BUILT_IN;
+            preset p = custom ? flat : from_factory(factory_[i]); // For the first name
+            p.built_in = custom ? 0 : (int16_t)i;
+            if (custom)
+                snprintf(p.first_name, sizeof(p.first_name), "Custom %u", (unsigned)(i - NUM_BUILT_IN + 1) % 10);
+            memcpy(p.name, from.name, sizeof(p.name));
+            p.preamp = from.preamp;
+            memcpy(p.bands, from.bands, sizeof(p.bands));
+            memcpy(p.leveller, from.leveller, sizeof(p.leveller));
+            p.use_sliders = from.use_sliders;
+            memcpy(p.sliders, from.sliders, sizeof(p.sliders));
+
+            const bool in_use = old.default_preset == i ||
+                std::any_of(std::begin(old.sources), std::end(old.sources), [i](const source& s) { return s.used && s.preset == i; });
+            const bool changed = memcmp(p.name, p.first_name, sizeof(p.name)) != 0 || p.preamp != flat.preamp ||
+                memcmp(p.bands, flat.bands, sizeof(p.bands)) != 0 || memcmp(p.leveller, flat.leveller, sizeof(p.leveller)) != 0 ||
+                memcmp(p.sliders, flat.sliders, sizeof(p.sliders)) != 0;
+            if (custom && !in_use && !changed)
+                continue;
+            if (old.default_preset == i)
+                to.default_preset = to.num_presets;
+            for (size_t j = 0; j < NUM_SOURCES; j++)
+                if (old.sources[j].preset == i)
+                    to.sources[j].preset = (uint8_t)to.num_presets;
+            to.presets[to.num_presets++] = p;
+        }
+    }
+
+    void store::remove_preset(size_t index)
+    {
+        preset* const end = current_.presets + current_.num_presets;
+        std::move(current_.presets + index + 1, end, current_.presets + index);
+        end[-1] = { };
+        current_.num_presets--;
+        const auto moved = [index](size_t used) { return used == index ? 0 : used > index ? used - 1 : used; };
+        current_.default_preset = (uint16_t)moved(current_.default_preset);
+        for (source& s : current_.sources)
+            s.preset = (uint8_t)moved(s.preset);
     }
 
     bool store::is_dirty() const
@@ -348,17 +408,21 @@ namespace settings
                 w.add("%s%d", j == 0 ? "" : ",", SLIDER_OVERLAP[i][j]);
             w.add("]}");
         }
+        w.add("],\"max_presets\":%u,\"built_in\":[", (unsigned)MAX_PRESETS);
+        for (size_t i = 0; i < NUM_BUILT_IN; i++)
+            w.add("%s\"%s\"", i == 0 ? "" : ",", factory_[i].sound.name);
         w.add("],\"presets\":[");
-        for (size_t i = 0; i < NUM_PRESETS; i++)
+        for (size_t i = 0; i < current_.num_presets; i++)
         {
             const preset& p = current_.presets[i];
-            w.add("%s{\"name\":\"%s\",\"preamp\":%d,\"bands\":[", i == 0 ? "" : ",", p.name, p.preamp);
+            w.add("%s{\"name\":\"%s\",\"first_name\":\"%s\",\"built_in\":%d,\"preamp\":%d,\"bands\":[", i == 0 ? "" : ",",
+                  p.name, p.first_name, p.built_in, p.preamp);
             for (size_t j = 0; j < NUM_BANDS; j++)
                 w.add("%s[%d,%d,%d,%d]", j == 0 ? "" : ",", p.bands[j].type, p.bands[j].frequency_hz, p.bands[j].gain, p.bands[j].q);
             w.add("],\"leveller\":[");
             for (size_t j = 0; j < 7; j++)
                 w.add("%s%d", j == 0 ? "" : ",", p.leveller[j]);
-            const preset factory = from_factory(factory_[i]);
+            const preset factory = from_factory(factory_[p.built_in]);
             w.add("],\"leveller_defaults\":[");
             for (size_t j = 0; j < 7; j++)
                 w.add("%s%d", j == 0 ? "" : ",", factory.leveller[j]);
@@ -398,8 +462,8 @@ namespace settings
         }
 
         parser p(line + 1);
-        constexpr range ANY_PRESET = { 0, NUM_PRESETS - 1 };
-        constexpr range EDITABLE_PRESET = { 1, NUM_PRESETS - 1 };
+        const range ANY_PRESET = { 0, (int16_t)(current_.num_presets - 1) };
+        const range EDITABLE_PRESET = { 1, (int16_t)(current_.num_presets - 1) }; // None if there is only Flat
         long index = 0;
         uint8_t address[6];
         bool ok = false;
@@ -543,12 +607,35 @@ namespace settings
             if (ok)
             {
                 preset& p = current_.presets[index];
-                const preset factory = from_factory(factory_[index]);
-                memcpy(p.name, factory.name, sizeof(p.name));
+                const preset factory = from_factory(factory_[p.built_in]);
+                memcpy(p.name, p.first_name, sizeof(p.name));
                 p.preamp = factory.preamp;
                 std::copy(std::begin(factory.bands), std::end(factory.bands), p.bands);
                 std::copy(std::begin(factory.sliders), std::end(factory.sliders), p.sliders);
             }
+        }
+        else if (const bool copy = p.word("copy"); copy || p.word("add"))
+        {
+            char name[sizeof(preset::name)];
+            ok = p.number(&index, copy ? ANY_PRESET : range{ 0, NUM_BUILT_IN - 1 }) && !p.at_end() && p.name(name, sizeof(name)) &&
+                 current_.num_presets < MAX_PRESETS;
+            if (ok)
+            {
+                preset& added = current_.presets[current_.num_presets++];
+                added = copy ? current_.presets[index] : from_factory(factory_[index]);
+                if (!copy)
+                    added.built_in = (int16_t)index;
+                if (index == 0)
+                    added.use_sliders = 1; // Flat itself has none
+                memcpy(added.name, name, sizeof(name));
+                memcpy(added.first_name, name, sizeof(name));
+            }
+        }
+        else if (p.word("remove"))
+        {
+            ok = p.number(&index, EDITABLE_PRESET) && p.at_end();
+            if (ok)
+                remove_preset((size_t)index);
         }
         else if (p.word("undo"))
         {

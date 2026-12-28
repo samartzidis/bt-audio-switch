@@ -3,6 +3,7 @@
 #include "settings.h"
 #include "board.h"
 
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -40,13 +41,21 @@ static std::string send(settings::store& s, const std::string& line, const setti
 static bool ok(const std::string& reply) { return reply.find("\"t\":\"ok\"") != std::string::npos; }
 static bool contains(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
 
+/// The built-in presets and an empty one at 4, saved
+static settings::store with_custom()
+{
+    settings::store s(SOUND_PRESETS);
+    CHECK(ok(send(s, "@add 0 Custom 1")) && ok(send(s, "@save")) && s.num_presets() == 5);
+    return s;
+}
+
 static void test_factory_presets_survive_conversion()
 {
     settings::store s(SOUND_PRESETS);
     CHECK(!s.is_dirty());
     const dsp::preset flat = s.sound(0);
     CHECK(flat.num_bands == 0 && flat.preamp_db == 0 && !flat.leveller.enabled);
-    CHECK(std::string(s.preset_name(2)) == "Night" && std::string(s.preset_name(3)) == "Music" && std::string(s.preset_name(4)) == "Custom 1" && std::string(s.preset_name(6)) == "Custom 3");
+    CHECK(std::string(s.preset_name(2)) == "Night" && std::string(s.preset_name(3)) == "Music" && s.num_presets() == 4);
     CHECK(s.sound(1).num_bands == 4); // Sliders
     CHECK(ok(send(s, "@mode 1 0")));
     const dsp::preset dialogue = s.sound(1);
@@ -61,7 +70,7 @@ static void test_factory_presets_survive_conversion()
 
 static void test_editing()
 {
-    settings::store s(SOUND_PRESETS);
+    settings::store s = with_custom();
     CHECK(ok(send(s, "@mode 4 0"))); // Custom starts with the sliders
     CHECK(ok(send(s, "@band 4 0 1 3000 35 80")));
     CHECK(g_result.sound_changed && !g_result.save);
@@ -86,11 +95,17 @@ static void test_editing()
     CHECK(ok(send(s, "@leveller 4 0 -350 30 100 -650 5 300")) && ok(send(s, "@mode 4 1")));
     CHECK(!s.is_dirty()); // Nothing else has changed
     CHECK(ok(send(s, "@slider 1 0 60")) && ok(send(s, "@name 1 Movies")) && ok(send(s, "@factory 1")) && !s.is_dirty());
+
+    // An added preset goes back to the built-in one it came from, with the name it was given
+    CHECK(ok(send(s, "@add 1 Movies")) && ok(send(s, "@save")));
+    CHECK(s.sound(5).leveller.enabled && s.sound(5).bands[0].gain_db == -5.5f);
+    CHECK(ok(send(s, "@slider 5 0 60")) && ok(send(s, "@name 5 Other")) && ok(send(s, "@factory 5")) && !s.is_dirty());
+    CHECK(std::string(s.preset_name(5)) == "Movies");
 }
 
 static void test_sliders()
 {
-    settings::store s(SOUND_PRESETS);
+    settings::store s = with_custom();
     CHECK(s.sound(4).num_bands == 0); // Custom starts with its sliders at 0
     CHECK(ok(send(s, "@slider 4 3 40")));
     CHECK(g_result.sound_changed);
@@ -132,44 +147,105 @@ static void test_sliders()
     CHECK(s.sound(2).leveller.ratio == 5 && !s.sound(3).leveller.enabled);
 }
 
-static void test_settings_from_version_3()
+static void test_adding_and_removing()
 {
-    // As version 3 stored them: Flat, Dialogue, Night, Music, Custom. One source on each preset
-    for (const bool renamed : { false, true })
+    settings::store s(SOUND_PRESETS);
+    CHECK(ok(send(s, "@slider 1 3 65")) && ok(send(s, "@mode 1 0")) && ok(send(s, "@copy 1 Copy")));
+    CHECK(g_result.sound_changed && !g_result.save && s.is_dirty() && s.num_presets() == 5);
+    CHECK(std::string(s.preset_name(4)) == "Copy" && s.current().presets[4].sliders[3] == 65 && s.current().presets[4].use_sliders == 0);
+    CHECK(ok(send(s, "@preamp 4 -60")) && s.sound(4).preamp_db == -6 && s.sound(1).preamp_db == 0); // Separate from then on
+    CHECK(ok(send(s, "@add 3 Music 2")) && ok(send(s, "@add 0 Empty")) && s.num_presets() == 7);
+    CHECK(s.sound(5).num_bands == 3 && s.sound(6).num_bands == 0);
+    CHECK(ok(send(s, "@slider 6 0 30")) && s.sound(6).num_bands == 1); // It has the sliders, unlike Flat
+
+    // What used a removed preset goes back to Flat; the others keep theirs
+    const uint8_t other[6] = { 1, 2, 3, 4, 5, 6 };
+    s.set_preset_for(PC, 2);
+    s.set_preset_for(ECHO, 5);
+    s.set_preset_for(other, 1);
+    CHECK(ok(send(s, "@default 2")) && ok(send(s, "@save")));
+    CHECK(ok(send(s, "@remove 2")));
+    CHECK(g_result.sound_changed && s.is_dirty() && s.num_presets() == 6);
+    CHECK(s.preset_for(PC) == 0 && s.preset_for(nullptr) == 0 && s.preset_for(other) == 1);
+    CHECK(s.preset_for(ECHO) == 4 && std::string(s.preset_name(4)) == "Music 2");
+    CHECK(!ok(send(s, "@name 6 Gone")) && !ok(send(s, "@use 6")) && !ok(send(s, "@remove 6")));
+    CHECK(ok(send(s, "@undo")) && s.num_presets() == 7 && s.preset_for(PC) == 2 && s.preset_for(ECHO) == 5 && s.preset_for(nullptr) == 2);
+
+    // All but Flat can go, and come back
+    while (s.num_presets() > 1)
+        CHECK(ok(send(s, "@remove 1")));
+    CHECK(!ok(send(s, "@remove 0")) && !ok(send(s, "@remove 1")) && !ok(send(s, "@slider 1 0 10")));
+    CHECK(s.preset_for(PC) == 0 && s.preset_for(ECHO) == 0);
+    CHECK(ok(send(s, "@save")));
+    settings::store restarted(SOUND_PRESETS);
+    CHECK(restarted.load(&s.saved(), sizeof(settings::data)) && restarted.num_presets() == 1 && !restarted.is_dirty());
+    CHECK(ok(send(restarted, "@add 1 Dialogue")) && restarted.sound(1).leveller.enabled && restarted.sound(1).num_bands == 4);
+
+    // Removing leaves nothing behind that would count as a change
+    CHECK(ok(send(s, "@add 2 Night")) && ok(send(s, "@remove 1")) && !s.is_dirty());
+
+    for (size_t i = 1; i < settings::MAX_PRESETS; i++)
+        CHECK(ok(send(s, "@add 1 Dialogue")));
+    CHECK(s.num_presets() == settings::MAX_PRESETS);
+    CHECK(!ok(send(s, "@add 1 One more")) && !ok(send(s, "@copy 1 One more")) && s.num_presets() == settings::MAX_PRESETS);
+    CHECK(ok(send(s, "@use 9")) && ok(send(s, "@remove 9")) && s.preset_for(nullptr) == 0);
+}
+
+static void test_settings_from_version_4()
+{
+    // As version 4 stored them: seven presets of 82 bytes, without a count, first names and where they came from
+    const settings::store defaults = with_custom();
+    for (const int variant : { 0, 1, 2 }) // Custom presets: untouched; some changed or used; one is the default
     {
-        settings::store old(SOUND_PRESETS);
+        settings::store old = with_custom();
         send(old, "@slider 1 3 65");
-        send(old, "@slider 4 0 -40");
-        send(old, renamed ? "@name 4 Mine" : "@name 4 Custom");
-        settings::source sources[8] = { };
-        for (uint8_t i = 0; i < 5; i++)
-            sources[i] = { { 1, 2, 3, 4, 5, i }, 1, i, "PC" };
+        send(old, "@name 2 Late");
         std::vector<uint8_t> stored;
         const auto add = [&stored](const void* from, size_t size) {
             stored.insert(stored.end(), static_cast<const uint8_t*>(from), static_cast<const uint8_t*>(from) + size);
         };
-        const uint16_t head[2] = { 3, 2 };
+        const uint16_t head[2] = { 4, (uint16_t)(variant == 2 ? 6 : 3) };
         add(head, sizeof(head));
-        add(old.current().presets, 5 * sizeof(settings::preset));
+        for (int i = 0; i < 7; i++)
+        {
+            settings::preset p = old.current().presets[i < 4 ? i : 4];
+            if (i >= 4)
+                p.name[7] = (char)('1' + i - 4);
+            if (variant == 1 && i == 6)
+                p.sliders[0] = -40;
+            add(p.name, 12);
+            add(&p.preamp, sizeof(p) - offsetof(settings::preset, preamp));
+        }
+        settings::source sources[8] = { };
+        sources[0] = { { 0x40, 0xD1, 0x33, 0x0C, 0x36, 0xAD }, 1, 1, "PC" };
+        sources[1] = { { 0xAC, 0x41, 0x6A, 0xFA, 0x89, 0x03 }, 1, (uint8_t)(variant == 1 ? 6 : 0), "Echo" };
+        sources[2] = { { 1, 2, 3, 4, 5, 6 }, 1, (uint8_t)(variant == 1 ? 5 : 3), "TV" };
         add(sources, sizeof(sources));
-        CHECK(stored.size() == 606);
+        CHECK(stored.size() == 770);
 
         settings::store s(SOUND_PRESETS);
         CHECK(s.load(stored.data(), stored.size()));
         CHECK(!s.is_dirty());
-        for (size_t i = 0; i < 5; i++)
-            CHECK(s.preset_for(sources[i].address) == i);
-        CHECK(s.preset_for(ECHO) == 2);
-        CHECK(s.sound(1).bands[3].gain_db == 6.5f && std::string(s.preset_name(1)) == "Dialogue");
-        CHECK(std::string(s.preset_name(4)) == (renamed ? "Mine" : "Custom 1") && s.sound(4).num_bands == 1);
-        CHECK(std::string(s.preset_name(5)) == "Custom 2" && std::string(s.preset_name(6)) == "Custom 3" && s.sound(6).num_bands == 0);
+        CHECK(s.num_presets() == (variant == 0 ? 4 : variant == 1 ? 6 : 5));
+        CHECK(s.preset_for(PC) == 1 && s.sound(1).bands[3].gain_db == 6.5f && s.sound(1).leveller.enabled);
+        CHECK(std::string(s.preset_name(1)) == "Dialogue" && std::string(s.preset_name(2)) == "Late" && std::string(s.preset_name(3)) == "Music");
+        CHECK(contains(send(s, "@get"), "\"label\":\"TV\""));
+        CHECK(s.preset_for(sources[2].address) == (variant == 1 ? 4 : 3) && s.preset_for(ECHO) == (variant == 1 ? 5 : 0));
+        if (variant == 1)
+            CHECK(std::string(s.preset_name(4)) == "Custom 2" && std::string(s.preset_name(5)) == "Custom 3" && s.sound(5).num_bands == 1);
+        const uint8_t unknown[6] = { };
+        CHECK(s.preset_for(unknown) == (variant == 2 ? 4 : 3));
+        if (variant == 2)
+            CHECK(std::string(s.preset_name(4)) == "Custom 3");
+        CHECK(ok(send(s, "@factory 2")) && std::string(s.preset_name(2)) == "Night"); // The first names are known again
+        CHECK(ok(send(s, "@factory 1")) && std::memcmp(&s.current().presets[1], &defaults.current().presets[1], sizeof(settings::preset)) == 0);
 
-        std::vector<uint8_t> bad = stored;
-        bad[0] = 7;
-        CHECK(!settings::store(SOUND_PRESETS).load(bad.data(), bad.size()));
-        bad = stored;
-        bad[2] = 7; // Default preset
-        CHECK(!settings::store(SOUND_PRESETS).load(bad.data(), bad.size()));
+        for (const size_t at : { size_t(0), size_t(2), size_t(4 + 7 * 82 + 7), size_t(4 + 82 + 14) }) // Version, default, a source's preset, a filter type
+        {
+            std::vector<uint8_t> bad = stored;
+            bad[at] = 7;
+            CHECK(!settings::store(SOUND_PRESETS).load(bad.data(), bad.size()));
+        }
     }
 }
 
@@ -177,14 +253,14 @@ static void test_bad_commands_change_nothing()
 {
     settings::store s(SOUND_PRESETS);
     const settings::data before = s.current();
-    for (const char* line : { "", "get", "@", "@nothing", "@getx", "@get 1", "@status 1", "@use", "@use 7", "@use -1", "@use 1x", "@use 1 2",
+    for (const char* line : { "", "get", "@", "@nothing", "@getx", "@get 1", "@status 1", "@use", "@use 4", "@use -1", "@use 1x", "@use 1 2",
              "@band 0 0 1 1000 10 100", "@band 1 4 1 1000 10 100", "@band 1 0 5 1000 10 100", "@band 1 0 1 19 10 100",
              "@band 1 0 1 20001 10 100", "@band 1 0 1 1000 121 100", "@band 1 0 1 1000 10 9", "@band 1 0 1 1000 10",
              "@band 1 0 1 1000 10 100 1", "@band 1 0 1 99999999999999999999 10 100", "@preamp 1 121", "@preamp 0 0",
              "@mode 0 1", "@mode 1 2", "@mode 1", "@slider 0 0 10", "@slider 1 5 10", "@slider 1 0 121", "@slider 1 0",
              "@leveller 1 2 -350 30 100 -650 5 300", "@leveller 1 1 -350 30 181 -650 5 300", "@leveller 1 1 -350 30 100 -650 5",
-             "@prefer 40:D1:33:0C:36:AD", "@prefer", "@prefer none x", "@prefer nonex", "@connect none", "@connect 40:D1:33:0C:36:AD", "@connect", "@disconnect", "@name 1", "@name 1 A name too long", "@name 1 a\"b", "@name 1 a\\b", "@name 0 Flat2", "@factory 0", "@save now",
-             "@source 40:D1:33:0C:36 1", "@source 40:D1:33:0C:36:AG 1", "@source 40:D1:33:0C:36:AD 7", "@source 40:D1:33:0C:36:AD:01 1",
+             "@prefer 40:D1:33:0C:36:AD", "@prefer", "@prefer none x", "@prefer nonex", "@connect none", "@connect 40:D1:33:0C:36:AD", "@connect", "@disconnect", "@name 1", "@name 1 A name too long", "@name 1 a\"b", "@name 1 a\\b", "@name 0 Flat2", "@factory 0", "@factory 4", "@remove 0", "@remove 4", "@remove", "@remove 1 2", "@add 4 Name", "@add 1", "@add 1 A name too long", "@add -1 Name", "@copy 4 Name", "@copy 1", "@copy 1 a\"b", "@save now",
+             "@source 40:D1:33:0C:36 1", "@source 40:D1:33:0C:36:AG 1", "@source 40:D1:33:0C:36:AD 4", "@source 40:D1:33:0C:36:AD:01 1",
              "@forget 40:D1:33:0C:36:AD", "@label 40:D1:33:0C:36:AD sixteen letters!", "@label 4" })
     {
         const std::string reply = send(s, line);
@@ -251,8 +327,17 @@ static void test_save_undo_and_load()
     std::memset(bad.presets[2].name, 'x', sizeof(bad.presets[2].name));
     CHECK(!fresh.load(&bad, sizeof(bad)));
     bad = stored;
-    bad.sources[0].preset = 9;
+    bad.sources[0].preset = 4;
     CHECK(!fresh.load(&bad, sizeof(bad)));
+    bad = stored;
+    bad.presets[1].built_in = 4;
+    CHECK(!fresh.load(&bad, sizeof(bad)));
+    for (const uint16_t count : { 0, 11 })
+    {
+        bad = stored;
+        bad.num_presets = count;
+        CHECK(!fresh.load(&bad, sizeof(bad)));
+    }
     CHECK(!fresh.is_dirty() && fresh.preset_for(PC) == 0);
 
     bad = stored;
@@ -318,13 +403,18 @@ static void test_replies()
     CHECK(ok(send(s, "@leveller 2 1 -300 20 50 -600 10 500")));
     CHECK(contains(send(s, "@get"), "\"leveller\":[1,-300,20,50,-600,10,500],\"leveller_defaults\":[1,-350,50,120,-650,5,300]"));
 
+    CHECK(contains(send(s, "@get"), "\"max_presets\":10,\"built_in\":[\"Flat\",\"Dialogue\",\"Night\",\"Music\"],\"presets\":[{\"name\":\"Flat\""));
+    CHECK(contains(send(s, "@get"), "{\"name\":\"Night\",\"first_name\":\"Night\",\"built_in\":2,"));
+
     // The longest possible reply fits
+    while (s.num_presets() < settings::MAX_PRESETS)
+        CHECK(ok(send(s, "@add 2 11 letters!")));
     for (int i = 0; i < 8; i++)
     {
         const std::string address = "FF:FF:FF:FF:FF:F" + std::to_string(i);
         CHECK(ok(send(s, "@label " + address + " fifteen letters")));
     }
-    for (int i = 1; i < 7; i++)
+    for (size_t i = 1; i < settings::MAX_PRESETS; i++)
     {
         const std::string n = std::to_string(i);
         CHECK(ok(send(s, "@name " + n + " 11 letters!")));
@@ -342,6 +432,7 @@ static void test_replies()
     status.devices = devices.data();
     status.num_devices = devices.size();
     const std::string reply = send(s, "@get", status);
+    std::printf("settings: longest reply %u of %u bytes\n", (unsigned)reply.size(), (unsigned)settings::store::REPLY_SIZE);
     CHECK(reply.size() < settings::store::REPLY_SIZE - 200);
     CHECK(reply.substr(reply.size() - 3) == "}]}");
 }
@@ -351,7 +442,8 @@ int main()
     test_factory_presets_survive_conversion();
     test_editing();
     test_sliders();
-    test_settings_from_version_3();
+    test_adding_and_removing();
+    test_settings_from_version_4();
     test_bad_commands_change_nothing();
     test_each_source_has_its_preset();
     test_save_undo_and_load();

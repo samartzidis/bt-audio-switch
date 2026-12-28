@@ -235,7 +235,9 @@ namespace bt
 
         // Sound settings. A command arrives from core 0 as a whole line; the reply buffer belongs to core 0 while
         // g_settings_replies holds an entry
-        static_assert(sizeof(SOUND_PRESETS) / sizeof(SOUND_PRESETS[0]) == settings::NUM_PRESETS);
+        static_assert(sizeof(SOUND_PRESETS) / sizeof(SOUND_PRESETS[0]) == settings::NUM_BUILT_IN);
+        // Flash bank of 4 KB: the settings twice while they are being replaced, the names and 16 link keys of 36 bytes
+        static_assert(2 * sizeof(settings::data) + sizeof(device_names::data) + NVM_NUM_LINK_KEYS * 36 + 200 <= 4096);
         settings::store g_settings(SOUND_PRESETS);
         queue_t g_settings_lines;   // core 0 -> core 1
         queue_t g_settings_replies; // core 1 -> core 0
@@ -1354,7 +1356,7 @@ namespace bt
                         break;
                     case request_type::next_preset:
                     {
-                        const size_t preset = (g_settings.preset_for(current_source()) + 1) % settings::NUM_PRESETS;
+                        const size_t preset = (g_settings.preset_for(current_source()) + 1) % g_settings.num_presets();
                         g_settings.set_preset_for(current_source(), preset);
                         apply_sound_preset();
                         dbg_print("bt: sound preset %s\n", g_settings.preset_name(preset));

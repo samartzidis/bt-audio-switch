@@ -53,13 +53,13 @@ constexpr uint8_t DEFAULT_VOLUME = 100;
 // not applied. Only for powered speakers: never with headphones, which would play at full volume.
 constexpr bool FIXED_FULL_VOLUME = false;
 
-// Built-in sound presets. The settings page (web/audio-switch.html) changes them and picks one per source; these are the
-// starting values and what its "Defaults" goes back to. Names: up to 11 characters. The first must stay flat.
+// Built-in sound presets. The settings page (web/audio-switch.html) changes, adds and removes presets and picks one per
+// source; these are what it starts with, what a new preset can start as, and what its "Defaults" goes back to. Names: up
+// to 11 characters. The first must stay flat. Stored presets refer to the others by their number, so keep the order.
 //   Flat:     audio passes through untouched
 //   Dialogue: for movies. Less bass covering the voices, more consonants; quiet speech is raised, loud effects turned down
 //   Night:    for listening late or quietly. Little deep bass, and an even level: whispers and explosions closer together
 //   Music:    a little more bass and treble, which ears miss at low volume. No leveller, so music keeps its dynamics
-//   Custom 1 to 3: flat to start with, for the user to fill and rename
 // Each has filters (type, Hz, dB, Q) and sliders (dB at 60, 250, 1k, 3k and 10k); the flag says which are used. Both
 // sound the same, in Dialogue to within 1 dB.
 // The filters' preamp makes room for the largest boost. With the leveller it isn't needed: the leveller and its limiter
@@ -84,9 +84,6 @@ constexpr settings::factory_preset SOUND_PRESETS[] = {
           { dsp::band_type::high_shelf, 7000, 2, 0.7f } },
         { } },
       true, { 3.5f, 0, -1, 0, 2 } },
-    { { "Custom 1", 0, 0, { }, { } }, true, { } },
-    { { "Custom 2", 0, 0, { }, { } }, true, { } },
-    { { "Custom 3", 0, 0, { }, { } }, true, { } },
 };
 
 // Debug builds: print BTstack's own info and error log on the console. Noisy; for diagnosing connection

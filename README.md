@@ -119,13 +119,14 @@ The settings page changes the sound over the Pico's USB port: an equalizer, and 
 4. For the equalizer, use the five **Sliders**, or **Advanced** for four filters with their own frequency and width. Each preset remembers both.
 5. Press **Save** to keep them after a restart. Saving can interrupt the sound briefly.
 
-The presets, which you can adjust and rename (except Flat):
+It starts with these presets:
 
 - **Flat** leaves the sound untouched.
 - **Dialogue** is for movies: clearer voices, louder quiet speech and quieter loud effects.
 - **Night** is for listening late or quietly: little deep bass, and an even level.
 - **Music** adds a little bass and treble, for music at low to medium volume.
-- **Custom 1**, **2** and **3** start empty, for your own settings.
+
+You can adjust, rename and remove all of them except Flat. **Add preset** adds your own, up to 10 presets in total: start with Flat, a built-in preset or a copy of the current one. **Defaults** puts a preset's equalizer back to the built-in preset it came from. Devices that use a preset you remove go back to Flat.
 
 Each Bluetooth device remembers its own preset and switches to it when it connects. New devices start with Flat.
 

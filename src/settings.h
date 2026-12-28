@@ -29,13 +29,17 @@
 ///   @band <preset> <band> <type> <frequency> <gain> <q>    type: 0 off, 1 peak, 2 low shelf, 3 high shelf, 4 high-pass
 ///   @leveller <preset> <on> <threshold> <ratio> <boost> <gate> <attack ms> <release ms>
 ///   @name <preset> <name>
-///   @factory <preset>                       name and equalizer (filters, @preamp, sliders) back to the built-in ones
+///   @factory <preset>                       name and equalizer (filters, @preamp, sliders) back to what it was added as
+///   @add <built-in> <name>                  add a preset, starting as this built-in one (0: flat)
+///   @copy <preset> <name>                   add a preset, starting as this one is now
+///   @remove <preset>                        whatever used it goes back to Flat; later presets move down by one
 ///   @save, @undo                            store in flash; go back to what is stored
 ///
-/// Preset 0 is always "Flat" and can't be changed.
+/// Preset 0 is always "Flat" and can't be changed or removed.
 namespace settings
 {
-    constexpr size_t NUM_PRESETS = 7;
+    constexpr size_t MAX_PRESETS = 10; // With Flat. More also need room in flash: see bt.cpp
+    constexpr size_t NUM_BUILT_IN = 4;
     constexpr size_t NUM_BANDS = 4; // Up to 10% of core 1 each, when sharp
     constexpr size_t NUM_SOURCES = 8;
     static_assert(NUM_BANDS <= dsp::MAX_BANDS);
@@ -78,7 +82,7 @@ namespace settings
 
     // Stored in flash as they are: only fixed-size members, no padding. Change VERSION with the layout, and convert
     // the previous one in store::load()
-    constexpr uint16_t VERSION = 4;
+    constexpr uint16_t VERSION = 5;
     constexpr size_t MAX_SLIDERS = 10; // Room for more later
     static_assert(NUM_SLIDERS <= MAX_SLIDERS);
 
@@ -93,6 +97,8 @@ namespace settings
     struct preset
     {
         char name[12];        // Zero-terminated
+        char first_name[12];  // As it was added
+        int16_t built_in;     // The one it started as
         int16_t preamp;       // Tenths of a dB
         band bands[NUM_BANDS];
         int16_t leveller[7];  // On, threshold, ratio, boost, gate (tenths), attack ms, release ms
@@ -112,10 +118,11 @@ namespace settings
     {
         uint16_t version;
         uint16_t default_preset;
-        preset presets[NUM_PRESETS];
+        uint16_t num_presets;
+        preset presets[MAX_PRESETS]; // All zeros after the last one
         source sources[NUM_SOURCES]; // Most recently added first
     };
-    static_assert(sizeof(data) == 4 + NUM_PRESETS * (12 + 2 + NUM_BANDS * 8 + 14 + 2 + MAX_SLIDERS * 2) + NUM_SOURCES * 24);
+    static_assert(sizeof(data) == 6 + MAX_PRESETS * (2 * 12 + 2 + 2 + NUM_BANDS * 8 + 14 + 2 + MAX_SLIDERS * 2) + NUM_SOURCES * 24);
 
     /// A paired device
     struct device
@@ -151,7 +158,7 @@ namespace settings
     class store
     {
     public:
-        /// Start from the built-in presets (NUM_PRESETS of them; the first must be flat).
+        /// Start from the built-in presets (NUM_BUILT_IN of them; the first must be flat).
         explicit store(const factory_preset* factory);
 
         /// Use data read from flash, also from the previous version. Returns false, changing nothing, if it isn't valid.
@@ -161,12 +168,13 @@ namespace settings
         bool is_dirty() const;
 
         /// Carry out a command line (without the line end) and write the reply. `size` must be at least REPLY_SIZE.
-        static constexpr size_t REPLY_SIZE = 9000;
+        static constexpr size_t REPLY_SIZE = 8000;
         result handle(const char* line, const live_status& status, char* reply, size_t size);
 
         /// Preset used for a source, or without one if nullptr.
         size_t preset_for(const uint8_t* address) const;
         void set_preset_for(const uint8_t* address, size_t preset);
+        size_t num_presets() const { return current_.num_presets; }
         dsp::preset sound(size_t preset) const;
         const char* preset_name(size_t preset) const { return current_.presets[preset].name; }
 
@@ -175,6 +183,8 @@ namespace settings
         static void remove(data& from, const uint8_t* address);
         static preset from_factory(const factory_preset& f);
         static bool is_valid(const preset& p);
+        void convert(const struct data_v4& old, data& to) const;
+        void remove_preset(size_t index);
         static int16_t room_for(const int16_t* sliders);
         size_t write_settings(const live_status& status, char* reply, size_t size) const;
 
