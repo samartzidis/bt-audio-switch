@@ -162,7 +162,7 @@ namespace audio_out
             if (g_capture_position >= g_capture.count)
             {
                 g_capture.frames = nullptr;
-                queue_try_add(&g_captures_done, &g_sample_rate); // Never full: core 0 takes one before asking for another
+                queue_try_add(&g_captures_done, &g_sample_rate); // Never full: at most MAX_CAPTURES are started
             }
         }
 
@@ -340,8 +340,8 @@ namespace audio_out
 
     void init_capture()
     {
-        queue_init(&g_capture_requests, sizeof(capture), 1);
-        queue_init(&g_captures_done, sizeof(uint32_t), 1);
+        queue_init(&g_capture_requests, sizeof(capture), MAX_CAPTURES);
+        queue_init(&g_captures_done, sizeof(uint32_t), MAX_CAPTURES);
     }
 
     void start_capture(uint32_t* frames, size_t count)

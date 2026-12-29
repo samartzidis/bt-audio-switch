@@ -57,10 +57,17 @@ constexpr uint32_t SPECTRUM_CURRENT_MS = 200; // Older bars are from before the 
 int32_t g_spectrum_work[2 * spectrum::NUM_FRAMES];
 int8_t g_spectrum_db[spectrum::NUM_BARS];
 bool g_spectrum_valid = false;
-uint32_t g_spectrum_ms = 0;                   // When g_spectrum_db was worked out
+uint32_t g_spectrum_ms = 0;                   // When the last block of audio arrived
 bool g_spectrum_wanted = false;
 uint32_t g_spectrum_wanted_ms = 0;
-bool g_spectrum_capturing = false;            // g_spectrum_work belongs to core 1
+
+// The audio for the bars comes in blocks of half an analysis: each analysis is the newest block and the one before it.
+// The blocks are used in turn. Core 1 has two of them, so that no audio is missed in between; the third is the one before.
+constexpr size_t SPECTRUM_BLOCK = spectrum::NUM_FRAMES / 2;
+constexpr size_t NUM_SPECTRUM_BLOCKS = 3;
+uint32_t g_spectrum_blocks[NUM_SPECTRUM_BLOCKS][SPECTRUM_BLOCK];
+size_t g_spectrum_next = 0;                   // The next block to lend to core 1
+size_t g_spectrum_lent = 0;
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 // Helpers
@@ -291,13 +298,20 @@ static void console_key(int c)
 
 static void spectrum_task(uint32_t now)
 {
-    static_assert(spectrum::NUM_FRAMES % audio_out::CAPTURE_STEP == 0);
+    static_assert(SPECTRUM_BLOCK % audio_out::CAPTURE_STEP == 0 && audio_out::MAX_CAPTURES == NUM_SPECTRUM_BLOCKS - 1);
     uint32_t sample_rate;
-    if (g_spectrum_capturing && audio_out::capture_done(&sample_rate))
+    if (g_spectrum_lent > 0 && audio_out::capture_done(&sample_rate))
     {
-        g_spectrum_capturing = false;
-        spectrum::analyse(g_spectrum_work, sample_rate, g_spectrum_db);
-        g_spectrum_valid = true;
+        const size_t newest = (g_spectrum_next + NUM_SPECTRUM_BLOCKS - g_spectrum_lent) % NUM_SPECTRUM_BLOCKS;
+        const size_t previous = (newest + NUM_SPECTRUM_BLOCKS - 1) % NUM_SPECTRUM_BLOCKS;
+        g_spectrum_lent--;
+        if (now - g_spectrum_ms < SPECTRUM_CURRENT_MS) // Otherwise the previous block is from before a pause
+        {
+            memcpy(g_spectrum_work + spectrum::NUM_FRAMES, g_spectrum_blocks[previous], sizeof(g_spectrum_blocks[previous]));
+            memcpy(g_spectrum_work + spectrum::NUM_FRAMES + SPECTRUM_BLOCK, g_spectrum_blocks[newest], sizeof(g_spectrum_blocks[newest]));
+            spectrum::analyse(g_spectrum_work, sample_rate, g_spectrum_db);
+            g_spectrum_valid = true;
+        }
         g_spectrum_ms = now;
     }
 
@@ -306,10 +320,11 @@ static void spectrum_task(uint32_t now)
     if (now - g_spectrum_wanted_ms >= SPECTRUM_WANTED_MS)
         g_spectrum_wanted = false;
 
-    if (g_spectrum_wanted && !g_spectrum_capturing)
+    while (g_spectrum_wanted && g_spectrum_lent < audio_out::MAX_CAPTURES)
     {
-        g_spectrum_capturing = true;
-        audio_out::start_capture((uint32_t*)g_spectrum_work + spectrum::NUM_FRAMES, spectrum::NUM_FRAMES);
+        audio_out::start_capture(g_spectrum_blocks[g_spectrum_next], SPECTRUM_BLOCK);
+        g_spectrum_next = (g_spectrum_next + 1) % NUM_SPECTRUM_BLOCKS;
+        g_spectrum_lent++;
     }
 }
 

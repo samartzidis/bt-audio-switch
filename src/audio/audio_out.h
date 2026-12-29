@@ -40,11 +40,12 @@ namespace audio_out
     /// Core 0: a copy of the audio as it is played, before the volume, for the frequency bars on the settings page.
     /// Call init_capture() before core 1 starts.
     constexpr size_t CAPTURE_STEP = 256; // Frames
+    constexpr size_t MAX_CAPTURES = 2;   // At a time: the next one continues without a gap
     void init_capture();
     /// Fill `frames` (left in the low half, right in the high half) with the next `count` frames, a multiple of
-    /// CAPTURE_STEP. The buffer belongs to core 1 until capture_done(); start no other capture before that.
+    /// CAPTURE_STEP. The buffer belongs to core 1 until capture_done(). Captures are done in the order they were started.
     void start_capture(uint32_t* frames, size_t count);
-    /// True once when the capture is complete. It waits as long as nothing plays.
+    /// True once for each complete capture. It waits as long as nothing plays.
     bool capture_done(uint32_t* sample_rate);
 
     #ifdef USE_DEBUG_CONSOLE

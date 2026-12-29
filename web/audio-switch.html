@@ -424,7 +424,7 @@ async function poll() {
 // ---- Frequency bars: the sound as it is now, after the equalizer and leveller ----
 
 // Four bars per slider, right above it (src/audio/spectrum.h). dB, dB per second, and milliseconds
-const SPECTRUM = { bars: 20, top: -10, range: 60, every: 50, rise: 30, fall: 90, hold: 700, peakFall: 30 };
+const SPECTRUM = { bars: 20, top: -10, range: 60, every: 25, rise: 100, fall: 90, hold: 700, peakFall: 30 };
 let spectrum = [], spectrumTime = 0; // As last answered: a level in dB for each bar, or none while nothing plays
 
 async function pollSpectrum() {
