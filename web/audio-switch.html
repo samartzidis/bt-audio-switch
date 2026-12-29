@@ -186,10 +186,9 @@
         <div id="sliders"></div>
         <div class="title"><p id="room" style="flex:1;margin:0"></p><button id="zero">All to 0</button></div>
       </div>
-      <div class="controls" id="voice"></div>
       <details id="extra">
         <summary id="extratitle"></summary>
-        <p style="margin:12px 0 0">Up to four filters that add to the sliders, for precise changes such as a single booming bass note. The curve is everything together: sliders, filters and voice boost.</p>
+        <p style="margin:12px 0 0">Up to four filters that add to the sliders, for precise changes such as a single booming bass note. The curve is everything together: sliders and filters.</p>
         <div id="plot"></div>
         <div id="filters"></div>
       </details>
@@ -544,7 +543,7 @@ function showAll() {
   $('usefor').onclick = () => change(`@source ${source} ${selected}`).then(reload).then(() => $('presets').querySelector(':checked')?.focus(), () => {});
   $('eqtitle').textContent = 'Equalizer: ' + preset.name;
   $('rename').hidden = $('removepreset').hidden = $('factory').hidden = !editable;
-  $('factory').title = `Puts the name back to ${preset.first_name} and the sliders and voice boost to ${preset.built_in ? 'the built-in ' + settings.built_in[preset.built_in] : '0'}, and switches the extra filters off`;
+  $('factory').title = `Puts the name back to ${preset.first_name} and the sliders to ${preset.built_in ? 'the built-in ' + settings.built_in[preset.built_in] : '0'}, and switches the extra filters off`;
   $('add').disabled = settings.presets.length >= settings.max_presets;
   $('add').title = $('add').disabled ? `There can be up to ${settings.max_presets} presets. Remove one first.` : '';
   $('flathint').hidden = editable;
@@ -674,10 +673,6 @@ function showSliders(preset) {
       range.ondblclick = () => { range.value = 0; update(); };
       return el('div', { className: 'slider' }, value, range, el('b', { textContent: label }), el('small', { textContent: SLIDER_HINTS[s] || '' }));
     }));
-  $('voice').hidden = selected === 0;
-  $('voice').replaceChildren(control({ label: 'Voice boost', min: 0, max: 120, step: 5, scale: 10, unit: 'dB', value: preset.voice,
-    hint: 'Raises voices when they stand out in the middle, as they do in most films. No effect on sound spread between the speakers.' },
-    v => { preset.voice = v; draw(); change(`@voice ${selected} ${v}`, 'voice' + selected); }));
   $('zero').onclick = () => { for (const range of box.querySelectorAll('input')) if (+range.value) { range.value = 0; range.oninput(); } };
   draw();
 }
@@ -784,9 +779,8 @@ const PLOT = { width: 848, height: 240, left: 44, right: 12, top: 10, bottom: 24
 const plotX = f => PLOT.left + (PLOT.width - PLOT.left - PLOT.right) * Math.log(f / 20) / Math.log(1000);
 const plotY = d => PLOT.top + (PLOT.height - PLOT.top - PLOT.bottom) * (PLOT.max - Math.max(-PLOT.max, Math.min(PLOT.max, d))) / (2 * PLOT.max);
 
-// All that changes the sound of a preset, as filters. At its full strength the voice boost is a peak around 2 kHz
-const allBands = ({ bands, sliders, voice }) => [...bands, ...settings.slider_filters.map(([type, frequency, q], i) => [type, frequency, sliders[i], q]),
-  [PEAK, 2000, voice, 80 / Math.pow(10, voice / 400)]].filter(isUsed);
+// All that changes the sound of a preset, as filters
+const allBands = ({ bands, sliders }) => [...bands, ...settings.slider_filters.map(([type, frequency, q], i) => [type, frequency, sliders[i], q])].filter(isUsed);
 const isUsed = ([type, , gain]) => type !== OFF && (gain !== 0 || type === HIGH_PASS);
 const totalDb = f => allBands(settings.presets[selected]).reduce((sum, b) => sum + bandDb(b, f), 0);
 
@@ -807,7 +801,7 @@ function svg(tag, attributes, text) {
 function drawCurve() {
   const used = settings.presets[selected].bands.filter(isUsed).length;
   $('extratitle').textContent = `Extra filters (${used || 'none'} in use)`;
-  const s = svg('svg', { viewBox: `0 0 ${PLOT.width} ${PLOT.height}`, role: 'img', 'aria-label': 'Frequency response of this preset: sliders, extra filters and voice boost together' });
+  const s = svg('svg', { viewBox: `0 0 ${PLOT.width} ${PLOT.height}`, role: 'img', 'aria-label': 'Frequency response of this preset: sliders and extra filters together' });
   for (const d of [-12, -6, 0, 6, 12]) {
     s.append(svg('line', { x1: PLOT.left, x2: PLOT.width - PLOT.right, y1: plotY(d), y2: plotY(d), stroke: d ? 'var(--grid)' : 'var(--muted)', 'stroke-width': 1 }),
              svg('text', { x: PLOT.left - 8, y: plotY(d) + 4, 'text-anchor': 'end' }, d > 0 ? '+' + d : d < 0 ? '\u2212' + -d : '0 dB'));

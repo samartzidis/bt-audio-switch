@@ -200,14 +200,13 @@ static void run_benchmark()
           { true, -35, 3, 10, -65, 5, 300 } },
         { "+ 1 shelf", 0, 1, { { t::low_shelf, 200, 3, 0.7f } }, { true, -35, 3, 10, -65, 5, 300 } },
         { "+ 1 sharp peak (biquad)", 0, 1, { { t::peak, 1000, 3, 8 } }, { true, -35, 3, 10, -65, 5, 300 } },
-        { "+ voice boost", 0, 0, { }, { true, -35, 3, 10, -65, 5, 300 }, 6 },
-        { "+ 5 sliders and voice boost", 0, 5, { { t::low_shelf, 110, 3, 0.7f }, { t::peak, 250, 3, 0.7f }, { t::peak, 1000, 3, 0.7f }, { t::peak, 3000, 3, 0.7f }, { t::high_shelf, 7000, 3, 0.7f } },
-          { true, -35, 3, 10, -65, 5, 300 }, 6 },
-        { "+ 5 sliders, 4 sharp peaks and voice boost", 0, 9, { { t::peak, 60, 3, 8 }, { t::peak, 250, 3, 8 }, { t::peak, 1000, 3, 8 }, { t::peak, 3000, 3, 8 },
+        { "+ 5 sliders", 0, 5, { { t::low_shelf, 110, 3, 0.7f }, { t::peak, 250, 3, 0.7f }, { t::peak, 1000, 3, 0.7f }, { t::peak, 3000, 3, 0.7f }, { t::high_shelf, 7000, 3, 0.7f } },
+          { true, -35, 3, 10, -65, 5, 300 } },
+        { "+ 5 sliders and 4 sharp peaks", 0, 9, { { t::peak, 60, 3, 8 }, { t::peak, 250, 3, 8 }, { t::peak, 1000, 3, 8 }, { t::peak, 3000, 3, 8 },
             { t::low_shelf, 110, 3, 0.7f }, { t::peak, 250, 3, 0.7f }, { t::peak, 1000, 3, 0.7f }, { t::peak, 3000, 3, 0.7f }, { t::high_shelf, 7000, 3, 0.7f } },
-          { true, -35, 3, 10, -65, 5, 300 }, 6 },
-        { "+ 4 sharp peaks and voice boost", 0, 4, { { t::peak, 60, 3, 8 }, { t::peak, 250, 3, 8 }, { t::peak, 1000, 3, 8 }, { t::peak, 3000, 3, 8 } },
-          { true, -35, 3, 10, -65, 5, 300 }, 6 },
+          { true, -35, 3, 10, -65, 5, 300 } },
+        { "+ 4 sharp peaks", 0, 4, { { t::peak, 60, 3, 8 }, { t::peak, 250, 3, 8 }, { t::peak, 1000, 3, 8 }, { t::peak, 3000, 3, 8 } },
+          { true, -35, 3, 10, -65, 5, 300 } },
     };
     static dsp::processor processor;
     static int16_t samples[512];

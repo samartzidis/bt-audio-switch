@@ -22,7 +22,6 @@ namespace settings
         constexpr range FREQUENCY = { 20, 20000 };
         constexpr range GAIN = { -120, 120 };
         constexpr range Q = { 10, 1000 };
-        constexpr range VOICE = { 0, 120 };
         constexpr band NO_FILTER = { 0, 1000, 0, 100 };
         constexpr range LEVELLER[7] = { { 0, 1 }, { -600, 0 }, { 10, 200 }, { 0, 180 }, { -960, -200 }, { 1, 200 }, { 20, 3000 } };
 
@@ -180,7 +179,6 @@ namespace settings
         std::copy(std::begin(values), std::end(values), result.leveller);
         for (size_t i = 0; i < NUM_SLIDERS; i++)
             result.sliders[i] = (int16_t)lroundf(f.sliders[i] * 10);
-        result.voice = (int16_t)lroundf(f.voice_db * 10);
         return result;
     }
 
@@ -194,7 +192,7 @@ namespace settings
             ok = ok && LEVELLER[i].contains(p.leveller[i]);
         for (const int16_t gain : p.sliders)
             ok = ok && GAIN.contains(gain);
-        return ok && VOICE.contains(p.voice);
+        return ok;
     }
 
     bool store::load(const void* stored, size_t size)
@@ -309,7 +307,6 @@ namespace settings
         const preset& p = current_.presets[index];
         dsp::preset result = { };
         result.name = p.name;
-        result.voice_db = p.voice / 10.0f;
         // Those that change nothing are left out: they would take time. The filters come first, so that they stay in place
         // when a slider passes 0
         for (const band& b : p.bands)
@@ -354,7 +351,7 @@ namespace settings
             w.add("],\"leveller_defaults\":[");
             for (size_t j = 0; j < 7; j++)
                 w.add("%s%d", j == 0 ? "" : ",", factory.leveller[j]);
-            w.add("],\"voice\":%d,\"sliders\":[", p.voice);
+            w.add("],\"sliders\":[");
             for (size_t j = 0; j < NUM_SLIDERS; j++)
                 w.add("%s%d", j == 0 ? "" : ",", p.sliders[j]);
             w.add("]}");
@@ -516,13 +513,6 @@ namespace settings
             if (ok)
                 current_.presets[index].sliders[number] = (int16_t)gain;
         }
-        else if (p.word("voice"))
-        {
-            long gain;
-            ok = p.number(&index, EDITABLE_PRESET) && p.number(&gain, VOICE) && p.at_end();
-            if (ok)
-                current_.presets[index].voice = (int16_t)gain;
-        }
         else if (p.word("band"))
         {
             long number, type, frequency, gain, q;
@@ -558,7 +548,6 @@ namespace settings
                 memcpy(p.name, p.first_name, sizeof(p.name));
                 std::copy(std::begin(factory.bands), std::end(factory.bands), p.bands);
                 std::copy(std::begin(factory.sliders), std::end(factory.sliders), p.sliders);
-                p.voice = factory.voice;
             }
         }
         else if (const bool copy = p.word("copy"); copy || p.word("add"))

@@ -35,16 +35,6 @@ namespace dsp
         constexpr double CEILING_DB = -1;    // Limiter
         constexpr double GATE_FADE_DB = 10;
 
-        // Voice boost. The shared part's share of the energy in the band is 0.5 for independent channels and 1 for a
-        // sound in the middle
-        constexpr double VOICE_HZ = 2000;
-        constexpr double VOICE_Q = 0.8;
-        constexpr double VOICE_NONE = 0.55, VOICE_FULL = 0.8; // Shares where the boost starts and is complete
-        constexpr double VOICE_MEAN_MS = 20;
-        constexpr double VOICE_ATTACK_MS = 20;
-        constexpr double VOICE_RELEASE_MS = 400;              // Through the pauses between words
-        constexpr int VOICE_SLOPE = (int)(1 / (VOICE_FULL - VOICE_NONE) + 0.5);
-
         constexpr int32_t log2_from_db(double db)
         {
             return (int32_t)(db * 65536 / DB_PER_OCTAVE);
@@ -112,16 +102,10 @@ namespace dsp
             return t * t;
         };
 
-        // At its full strength the voice boost is a peak around its frequency
-        std::array<band, MAX_BANDS + 1> bands;
-        size_t num_bands = std::min(p.num_bands, MAX_BANDS);
-        std::copy(p.bands, p.bands + num_bands, bands.begin());
-        if (p.voice_db > 0)
-            bands[num_bands++] = { band_type::peak, (float)VOICE_HZ, p.voice_db, (float)VOICE_Q * std::pow(10.0f, -p.voice_db / 40) };
-
+        const size_t num_bands = std::min(p.num_bands, MAX_BANDS);
         constexpr float FIXED[] = { 20, 60, 250, 1000, 3000, 10000, 20000 };
-        std::array<float, std::size(FIXED) + MAX_BANDS + 1> power;
-        std::array<float, std::size(FIXED) + MAX_BANDS + 1> points;
+        std::array<float, std::size(FIXED) + MAX_BANDS> power;
+        std::array<float, std::size(FIXED) + MAX_BANDS> points;
         const size_t num_points = std::size(FIXED) + num_bands;
         for (size_t i = 0; i < num_points; i++)
         {
@@ -131,7 +115,7 @@ namespace dsp
                 points[i] = warped(FIXED[i]);
                 continue;
             }
-            const band& b = bands[i - std::size(FIXED)];
+            const band& b = p.bands[i - std::size(FIXED)];
             const float a = std::pow(10.0f, b.gain_db / 40);
             const float peak = warped(b.frequency_hz) * (b.type == band_type::low_shelf ? 1 / a : b.type == band_type::high_shelf ? a : 1); // A sharp shelf has it beside its frequency
             points[i] = std::clamp(peak, points[0], points[std::size(FIXED) - 1]); // Not beyond what can be heard
@@ -139,7 +123,7 @@ namespace dsp
 
         for (size_t i = 0; i < num_bands; i++)
         {
-            const band& b = bands[i];
+            const band& b = p.bands[i];
             const float centre = 1 / warped(b.frequency_hz), a = std::pow(10.0f, b.gain_db / 40), width = 1 / (b.q * b.q);
             for (size_t j = 0; j < num_points; j++)
             {
@@ -181,7 +165,7 @@ namespace dsp
     {
         const bool was_bypassed = bypassed_;
         const leveller_settings& l = preset_.leveller;
-        bypassed_ = preset_.num_bands == 0 && preset_.preamp_db == 0 && preset_.voice_db <= 0 && !l.enabled;
+        bypassed_ = preset_.num_bands == 0 && preset_.preamp_db == 0 && !l.enabled;
         if (bypassed_)
             return;
 
@@ -216,19 +200,6 @@ namespace dsp
         // Without the leveller, the limiter still needs a release time
         attack_factor_ = smoothing_factor(l.enabled ? l.attack_ms : 5, block_ms);
         release_factor_ = smoothing_factor(l.enabled ? l.release_ms : 200, block_ms);
-
-        const bool had_voice = voice_mix_ != 0 && !was_bypassed;
-        design_svf({ band_type::high_pass, (float)VOICE_HZ, 0, (float)VOICE_Q }, sample_rate_, &voice_coefficients_);
-        voice_mix_ = (int32_t)std::lround(4096 / VOICE_Q * (std::pow(10.0, std::clamp<double>(preset_.voice_db, 0, 12) / 20) - 1));
-        voice_factor_ = smoothing_factor(VOICE_MEAN_MS, block_ms);
-        voice_attack_ = smoothing_factor(VOICE_ATTACK_MS, block_ms);
-        voice_release_ = smoothing_factor(VOICE_RELEASE_MS, block_ms);
-        if (!had_voice)
-        {
-            middle_state_ = side_state_ = { };
-            middle_energy_ = side_energy_ = 0;
-            voice_weight_ = 0;
-        }
 
         // Bands that weren't running still hold old audio
         for (size_t i = was_bypassed ? 0 : configured_bands_; i < preset_.num_bands; i++)
@@ -468,62 +439,6 @@ namespace dsp
         s = { x1, x2, y1, y2, error };
     }
 
-    // Replaces the samples by the filter's band signal (its peak is Q times the input) and returns their energy
-    uint32_t DSP_IN_RAM(processor::run_band_pass)(const svf_coefficients& c, svf_state& s, int32_t* samples, size_t count)
-    {
-        const int32_t damping = c.damping, band = c.band, low = c.low;
-        const int32_t damping_shift = c.damping_shift, band_shift = c.band_shift, low_shift = c.low_shift;
-        int32_t s1 = s.s1, s2 = s.s2;
-        uint32_t energy = 0;
-        for (int32_t* const end = samples + count; samples != end; samples++)
-        {
-            const int32_t v1 = s1 - scale(s1, damping, damping_shift) + scale(*samples - s2, band, band_shift);
-            const int32_t rise = scale(v1, low, low_shift);
-            s1 = 2 * v1 - s1;
-            s2 += 2 * rise;
-            const int32_t level = v1 / (1 << 15); // Below 2^14: a block's sum of squares fits. Rounds small values to 0
-            energy += (uint32_t)(level * level);
-            *samples = v1;
-        }
-        s = { s1, s2 };
-        return energy;
-    }
-
-    void DSP_IN_RAM(processor::boost_voice)(size_t count)
-    {
-        for (size_t i = 0; i < count; i++)
-        {
-            const int32_t l = left_[i] >> 1, r = right_[i] >> 1;
-            middle_[i] = l + r;
-            side_[i] = l - r;
-        }
-        const uint32_t middle = run_band_pass(voice_coefficients_, middle_state_, middle_, count);
-        const uint32_t side = run_band_pass(voice_coefficients_, side_state_, side_, count);
-        middle_energy_ += ((((int64_t)middle << 8) - middle_energy_) * voice_factor_) >> 16;
-        side_energy_ += ((((int64_t)side << 8) - side_energy_) * voice_factor_) >> 16;
-
-        // The middle's share, from the 16 highest bits: a 32-bit division
-        const uint64_t total = (uint64_t)(middle_energy_ + side_energy_);
-        int32_t target = 0;
-        if (total >= 256)
-        {
-            const int shift = std::max(0, 48 - __builtin_clzll(total));
-            const uint32_t share = ((uint32_t)((uint64_t)middle_energy_ >> shift) << 16) / (uint32_t)(total >> shift);
-            target = std::clamp<int32_t>(((int32_t)share - (int32_t)(VOICE_NONE * 65536)) * VOICE_SLOPE, 0, 65536);
-        }
-        const int32_t old_mix = scale_q16(voice_mix_, voice_weight_) << 8; // Q20
-        voice_weight_ += scale_q16(target - voice_weight_, target > voice_weight_ ? voice_attack_ : voice_release_);
-        const int32_t step = ((scale_q16(voice_mix_, voice_weight_) << 8) - old_mix) / (int32_t)count;
-        int32_t mix = old_mix;
-        for (size_t i = 0; i < count; i++)
-        {
-            mix += step;
-            const int32_t added = multiply(middle_[i], mix >> 8) * 16;
-            left_[i] = saturate(left_[i] + added);
-            right_[i] = saturate(right_[i] + added);
-        }
-    }
-
     // Set gain_log2_ for this block, from its level (leveller) and its peak (limiter)
     void DSP_IN_RAM(processor::update_gain)(const int32_t* left, const int32_t* right, size_t count)
     {
@@ -594,9 +509,6 @@ namespace dsp
                         run_biquad(coefficients_[band], states_[channel][band], data, count);
                 }
             }
-
-            if (voice_mix_ != 0)
-                boost_voice(count);
 
             // Move to the new gain over the block. When the limiter lowers it, the whole block needs the lower gain
             update_gain(left_, right_, count);

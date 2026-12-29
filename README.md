@@ -116,7 +116,7 @@ The settings page changes the sound over the Pico's USB port: an equalizer, and 
 1. Connect the Pico's USB port to the computer. A small read-only drive named **AUDIOSWITCH** appears.
 2. Open **audio-switch.html** on that drive, press **Connect** and choose the Audio Switch (it may be listed as "USB Serial Device"). If another browser opens, use "Open with" and choose Chrome or Edge.
 3. Choose a preset to listen to and adjust it. Changes are heard at once.
-4. For the equalizer, use the five sliders. **Voice boost** raises the speech range of what both speakers share, which in films is mostly the voices. **Extra filters** adds up to four filters with their own frequency and width, for precise changes. The moving bars show the sound as it plays now, after the equalizer and leveller.
+4. For the equalizer, use the five sliders. **Extra filters** adds up to four filters with their own frequency and width, for precise changes. The moving bars show the sound as it plays now, after the equalizer and leveller.
 5. In the **Devices** list, choose which preset each device uses when it connects. The preset buttons only change what you hear now, until a device connects.
 6. Press **Save** to keep them after a restart. Saving can interrupt the sound briefly.
 

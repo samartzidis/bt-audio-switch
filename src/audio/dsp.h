@@ -6,15 +6,11 @@
 /// @brief Equalizer, leveller and limiter for 16-bit stereo audio, in fixed point for the RP2040 (no FPU). Pure logic
 /// with no Pico SDK dependency, so it is host-tested (tests/dsp_test.cpp).
 ///
-/// Signal path: preamp -> EQ bands -> voice boost -> leveller -> limiter. Both channels always get the same leveller and limiter
-/// gain, so the stereo image doesn't move.
+/// Signal path: preamp -> EQ bands -> leveller -> limiter. Both channels always get the same leveller and limiter gain, so
+/// the stereo image doesn't move.
 ///
 /// The leveller makes quiet speech audible next to loud effects: sound up to the threshold is raised by the boost,
 /// and above it the output rises only 1 dB for every `ratio` dB of input. Below the gate (hiss, silence) it does nothing.
-///
-/// The voice boost raises the speech range (around 2 kHz) of what both channels share, which in films is mostly the
-/// voices. It works only while the shared part stands out from the rest, so music and effects spread between the
-/// channels are not raised by themselves.
 namespace dsp
 {
     enum class band_type : uint8_t
@@ -53,11 +49,10 @@ namespace dsp
         size_t num_bands;
         band bands[MAX_BANDS];
         leveller_settings leveller;
-        float voice_db = 0; // Voice boost, 0..12
     };
 
-    /// The most the bands and the voice boost together raise any frequency, in dB; 0 if they raise nothing. Looks only
-    /// at each band's own peak and a few other frequencies, so it can miss a little. Without the preamp and leveller.
+    /// The most the bands together raise any frequency, in dB; 0 if they raise nothing. Looks only at each band's own
+    /// peak and a few other frequencies, so it can miss a little. Without the preamp and leveller.
     float highest_gain_db(const preset& p);
 
     class processor
@@ -115,8 +110,6 @@ namespace dsp
         static void run_biquad(const coefficients& c, biquad_state& s, int32_t* samples, size_t count);
         void configure();
         void update_gain(const int32_t* left, const int32_t* right, size_t count);
-        static uint32_t run_band_pass(const svf_coefficients& c, svf_state& s, int32_t* samples, size_t count);
-        void boost_voice(size_t count);
 
         preset preset_ = { };
         uint32_t sample_rate_ = 44100;
@@ -129,20 +122,6 @@ namespace dsp
         structure structures_[MAX_BANDS] = { };
         svf_coefficients svf_coefficients_[MAX_BANDS] = { };
         svf_state svf_states_[2][MAX_BANDS] = { };
-
-        // Voice boost: a band-pass on what the channels share (middle) and on their difference (side)
-        int32_t voice_mix_ = 0;       // Q12, for the full boost. 0: off
-        int32_t voice_factor_ = 0;    // Q16 smoothing factors per block
-        int32_t voice_attack_ = 0;
-        int32_t voice_release_ = 0;
-        svf_coefficients voice_coefficients_ = { };
-        svf_state middle_state_ = { };
-        svf_state side_state_ = { };
-        int64_t middle_energy_ = 0;
-        int64_t side_energy_ = 0;
-        int32_t voice_weight_ = 0;    // Q16: how much of the boost is used now
-        int32_t middle_[BLOCK_FRAMES];
-        int32_t side_[BLOCK_FRAMES];
 
         // Leveller and limiter. Levels and gains are log2 of the amplitude in Q16: 65536 is a factor of 2, 6.02 dB
         int32_t threshold_ = 0;

@@ -27,10 +27,9 @@
 ///   @bluetooth <name>                       the name other devices see, or the built-in one without <name>
 ///   @slider <preset> <slider> <gain>
 ///   @band <preset> <band> <type> <frequency> <gain> <q>    extra filter, added to the sliders. Type: 0 off, 1 peak, 2 low shelf, 3 high shelf, 4 high-pass
-///   @voice <preset> <gain>                  voice boost, 0 or more
 ///   @leveller <preset> <on> <threshold> <ratio> <boost> <gate> <attack ms> <release ms>
 ///   @name <preset> <name>
-///   @factory <preset>                       name and equalizer (sliders, filters, voice boost) back to what it was added as
+///   @factory <preset>                       name and equalizer (sliders, filters) back to what it was added as
 ///   @add <built-in> <name>                  add a preset, starting as this built-in one (0: flat)
 ///   @copy <preset> <name>                   add a preset, starting as this one is now
 ///   @remove <preset>                        whatever used it goes back to Flat; later presets move down by one
@@ -68,12 +67,11 @@ namespace settings
         const char* name;
         float sliders[NUM_SLIDERS]; // dB
         dsp::leveller_settings leveller;
-        float voice_db = 0;
     };
 
     // Stored in flash as they are: only fixed-size members, no padding. Change VERSION with the layout: stored
     // settings of another version aren't used
-    constexpr uint16_t VERSION = 6;
+    constexpr uint16_t VERSION = 7;
     constexpr size_t MAX_SLIDERS = 9; // Room for more later
     static_assert(NUM_SLIDERS <= MAX_SLIDERS);
 
@@ -93,7 +91,6 @@ namespace settings
         band bands[NUM_BANDS]; // Extra filters
         int16_t leveller[7];  // On, threshold, ratio, boost, gate (tenths), attack ms, release ms
         int16_t sliders[MAX_SLIDERS]; // Tenths of a dB
-        int16_t voice;        // Tenths of a dB
     };
 
     struct source
@@ -112,7 +109,7 @@ namespace settings
         preset presets[MAX_PRESETS]; // All zeros after the last one
         source sources[NUM_SOURCES]; // Most recently added first
     };
-    static_assert(sizeof(data) == 6 + MAX_PRESETS * (2 * 12 + 2 + NUM_BANDS * 8 + 14 + MAX_SLIDERS * 2 + 2) + NUM_SOURCES * 24);
+    static_assert(sizeof(data) == 6 + MAX_PRESETS * (2 * 12 + 2 + NUM_BANDS * 8 + 14 + MAX_SLIDERS * 2) + NUM_SOURCES * 24);
 
     constexpr size_t BLUETOOTH_NAME_SIZE = 25; // With the 0 at the end
 

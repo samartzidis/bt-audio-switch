@@ -98,28 +98,6 @@ static void test_editing()
     CHECK(std::string(s.preset_name(5)) == "Movies");
 }
 
-static void test_voice_boost()
-{
-    settings::store s = with_custom();
-    CHECK(s.sound(1).voice_db == 0 && contains(send(s, "@get"), "\"voice\":0,\"sliders\""));
-    CHECK(ok(send(s, "@voice 4 60")) && g_result.sound_changed && s.is_dirty() && s.sound(4).voice_db == 6);
-    CHECK(contains(send(s, "@get"), "\"voice\":60,"));
-    CHECK(s.sound(4).preamp_db == -6); // Room for it, like for the sliders
-    CHECK(ok(send(s, "@slider 4 3 40")) && s.sound(4).preamp_db < -8.5f && s.sound(4).preamp_db > -9.5f);
-    CHECK(ok(send(s, "@leveller 4 1 -350 30 100 -650 5 300")) && s.sound(4).preamp_db == 0);
-    CHECK(ok(send(s, "@copy 4 Copy")) && s.sound(5).voice_db == 6);
-    CHECK(ok(send(s, "@factory 4")) && s.sound(4).voice_db == 0);
-    for (const char* bad : { "@voice 4 -5", "@voice 4 121", "@voice 0 10", "@voice 4", "@voice 6 10" })
-        CHECK(!ok(send(s, bad)));
-
-    CHECK(ok(send(s, "@save")));
-    settings::store restarted(SOUND_PRESETS);
-    CHECK(restarted.load(&s.saved(), sizeof(settings::data)) && restarted.sound(5).voice_db == 6);
-    settings::data bad = s.saved();
-    bad.presets[1].voice = -10;
-    CHECK(!restarted.load(&bad, sizeof(bad)));
-}
-
 static void test_sliders()
 {
     settings::store s = with_custom();
@@ -139,7 +117,7 @@ static void test_sliders()
     CHECK(ok(send(s, "@leveller 4 1 -350 30 100 -650 5 300")));
     CHECK(s.sound(4).preamp_db == 0); // The limiter does it
 
-    CHECK(contains(send(s, "@get"), "\"voice\":0,\"sliders\":[-55,-30,-5,40,0]"));
+    CHECK(contains(send(s, "@get"), "\"sliders\":[-55,-30,-5,40,0]"));
 }
 
 static void test_filters_add_to_the_sliders()
@@ -282,26 +260,26 @@ static void test_listening_to_a_preset_for_now()
     CHECK(ok(send(s, "@remove 1", PC_PLAYING)) && s.active_preset(PC) == 1 && std::string(s.preset_name(1)) == "Music"); // Its own again
     send(s, "@use 0", PC_PLAYING);
     CHECK(ok(send(s, "@undo", PC_PLAYING)) && s.active_preset(PC) == 1 && !s.is_dirty());
-    CHECK(ok(send(s, "@use 2", PC_PLAYING)) && ok(send(s, "@voice 2 10")) && ok(send(s, "@undo", PC_PLAYING)) && s.active_preset(PC) == 2);
+    CHECK(ok(send(s, "@use 2", PC_PLAYING)) && ok(send(s, "@slider 2 0 10")) && ok(send(s, "@undo", PC_PLAYING)) && s.active_preset(PC) == 2);
 }
 
 static void test_save_undo_and_load()
 {
     settings::store s(SOUND_PRESETS);
     send(s, "@source 40:D1:33:0C:36:AD 2");
-    send(s, "@voice 1 60");
+    send(s, "@slider 1 0 60");
     CHECK(ok(send(s, "@save")));
     CHECK(g_result.save && !s.is_dirty());
     const settings::data stored = s.current();
 
-    send(s, "@voice 1 0");
+    send(s, "@slider 1 0 0");
     CHECK(s.is_dirty());
     CHECK(ok(send(s, "@undo")));
-    CHECK(g_result.sound_changed && !s.is_dirty() && s.sound(1).voice_db == 6);
+    CHECK(g_result.sound_changed && !s.is_dirty() && s.sound(1).bands[0].gain_db == 6);
 
     settings::store restarted(SOUND_PRESETS);
     CHECK(restarted.load(&stored, sizeof(stored)));
-    CHECK(!restarted.is_dirty() && restarted.preset_for(PC) == 2 && restarted.sound(1).voice_db == 6);
+    CHECK(!restarted.is_dirty() && restarted.preset_for(PC) == 2 && restarted.sound(1).bands[0].gain_db == 6);
 
     // Damaged or from another version: keep the built-in settings
     settings::store fresh(SOUND_PRESETS);
@@ -330,8 +308,8 @@ static void test_save_undo_and_load()
     CHECK(!fresh.is_dirty() && fresh.preset_for(PC) == 0);
 
     bad = stored;
-    bad.presets[0].voice = 50; // Flat stays flat
-    CHECK(fresh.load(&bad, sizeof(bad)) && fresh.sound(0).voice_db == 0);
+    bad.presets[0].sliders[0] = 50; // Flat stays flat
+    CHECK(fresh.load(&bad, sizeof(bad)) && fresh.sound(0).num_bands == 0);
 }
 
 static void test_paired_devices()
@@ -387,10 +365,10 @@ static void test_paired_devices()
     // Forgetting is for good, and saves nothing else
     send(s, "@prefer 40:D1:33:0C:36:AD", status);
     CHECK(s.is_dirty());
-    send(s, "@voice 1 60");
+    send(s, "@slider 1 0 60");
     CHECK(ok(send(s, "@forget 40:D1:33:0C:36:AD", status)));
     CHECK(g_result.action == settings::result::unpair && g_result.save && std::memcmp(g_result.address, PC, 6) == 0);
-    CHECK(s.is_dirty() && s.saved().presets[1].voice == 0 && s.current().presets[1].voice == 60);
+    CHECK(s.is_dirty() && s.saved().presets[1].sliders[0] == -55 && s.current().presets[1].sliders[0] == 60);
     CHECK(ok(send(s, "@undo")) && s.preset_for(PC) == 3 && !s.is_dirty());
     CHECK(ok(send(s, "@forget AC:41:6A:FA:89:03", status))); // Paired, without settings of its own
     CHECK(g_result.action == settings::result::unpair && !g_result.save);
@@ -455,7 +433,6 @@ static void test_replies()
     {
         const std::string n = std::to_string(i);
         CHECK(ok(send(s, "@name " + n + " 11 letters!")));
-        CHECK(ok(send(s, "@voice " + n + " 120")));
         CHECK(ok(send(s, "@leveller " + n + " 1 -600 200 180 -960 200 3000")));
         for (int i2 = 0; i2 < 5; i2++)
             CHECK(ok(send(s, "@slider " + n + " " + std::to_string(i2) + " -120")));
@@ -480,7 +457,6 @@ int main()
     test_editing();
     test_sliders();
     test_filters_add_to_the_sliders();
-    test_voice_boost();
     test_adding_and_removing();
     test_bad_commands_change_nothing();
     test_each_source_has_its_preset();
