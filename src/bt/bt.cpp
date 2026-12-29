@@ -177,6 +177,16 @@ namespace bt
         uint8_t g_source_volume = DEFAULT_VOLUME; // As the source set it; applied unless FIXED_FULL_VOLUME
         bd_addr_t g_volume_addr = { };            // The source g_source_volume belongs to
         bool g_volume_decided = false;            // It set a volume, or check_source_volume() chose one
+
+        // Volumes of the sources before it, latest first, so that each gets its own back. Not kept over a restart
+        struct source_volume
+        {
+            bd_addr_t addr;
+            uint8_t volume;
+            bool used;
+        };
+        source_volume g_source_volumes[NVM_NUM_LINK_KEYS] = { };
+
         uint32_t g_stream_started_ms = 0;
         uint32_t g_avrcp_connected_ms = 0;
         bool g_pairing_window = false;            // Discoverable until g_pairing_window_end_ms (button click)
@@ -697,14 +707,40 @@ namespace bt
             push_event(event_type::volume, volume);
         }
 
-        // A source connected (A2DP or AVRCP, whichever comes first): don't inherit another source's volume
+        void remember_source_volume()
+        {
+            // Move the entries before its old one, or all but the last, down by one and put it first
+            size_t i = 0;
+            while (i < NVM_NUM_LINK_KEYS - 1 && g_source_volumes[i].used && bd_addr_cmp(g_source_volumes[i].addr, g_volume_addr) != 0)
+                i++;
+            for (; i > 0; i--)
+                g_source_volumes[i] = g_source_volumes[i - 1];
+            bd_addr_copy(g_source_volumes[0].addr, g_volume_addr);
+            g_source_volumes[0].volume = g_source_volume;
+            g_source_volumes[0].used = true;
+        }
+
+        // A source connected (A2DP or AVRCP, whichever comes first): don't inherit another source's volume, but go
+        // back to its own. Windows moves its slider to the volume we report, so the default would make it jump.
         void begin_source_volume(const uint8_t* addr)
         {
             if (bd_addr_cmp(addr, g_volume_addr) == 0)
                 return; // Its second profile, or the same source again: keep its volume
+            if (g_volume_decided)
+                remember_source_volume();
             bd_addr_copy(g_volume_addr, addr);
             g_volume_decided = false;
-            set_volume(DEFAULT_VOLUME, false);
+            uint8_t volume = DEFAULT_VOLUME;
+            for (const source_volume& known : g_source_volumes)
+            {
+                if (known.used && bd_addr_cmp(known.addr, addr) == 0)
+                {
+                    volume = known.volume;
+                    g_volume_decided = true;
+                    break;
+                }
+            }
+            set_volume(volume, false);
         }
 
         // Some sources (Echo Dot) scale the audio themselves and never set our volume: play those at full scale.

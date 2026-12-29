@@ -109,7 +109,7 @@
   #bar { display: flex; gap: 8px; align-items: center; }
   #ownname { display: grid; grid-template-columns: auto minmax(0, 260px); gap: 6px 12px; align-items: center; border-top: 1px solid var(--grid); margin-top: 8px; padding-top: 16px; }
   .tag { display: inline-block; margin: 4px 8px 0 0; font-size: 13px; color: var(--muted); }
-  .tag.now { color: var(--accent); font-weight: 600; }
+  tr.connected input, tr.connected input::placeholder, tr.connected .address { color: var(--text); font-weight: 700; opacity: 1; }
   td.pick { text-align: center; }
   td.actions { text-align: right; white-space: nowrap; padding-right: 0; }
   td.actions button { margin-left: 8px; }
@@ -730,9 +730,9 @@ function showDevices() {
   const rows = settings.devices.map(d => {
     const shown = deviceName(d.address);
     const name = el('input', { type: 'text', value: d.label, placeholder: d.name || 'Give it a name', maxLength: 15 });
-    name.setAttribute('aria-label', 'Name of ' + shown);
+    name.setAttribute('aria-label', `Name of ${shown}${d.address === source ? ', connected' : ''}`);
     name.onchange = () => { d.label = name.value.replace(/[^ !#-\[\]-~]/g, ''); name.value = d.label; change(`@label ${d.address} ${d.label}`).then(showAll); };
-    const tags = d.address === source ? el('span', { className: 'tag now', textContent: 'Connected' }) : d.paired ? '' : el('span', { className: 'tag', textContent: 'Not paired any more' });
+    const tags = d.paired ? '' : el('span', { className: 'tag', textContent: 'Not paired any more' });
     const pick = el('input', { type: 'checkbox', checked: d.preferred, disabled: !d.paired });
     pick.setAttribute('aria-label', `Connect to ${shown} by default`);
     pick.onchange = () => change('@prefer ' + (pick.checked ? d.address : 'none')).then(refreshDevices); // At most one
@@ -748,7 +748,7 @@ function showDevices() {
     const remove = el('button', { textContent: 'Remove' });
     remove.setAttribute('aria-label', 'Remove ' + shown);
     remove.onclick = () => askRemoveDevice(d, shown);
-    return el('tr', {}, el('td', {}, name, tags), el('td', { className: 'address', textContent: d.address }),
+    return el('tr', { className: d.address === source ? 'connected' : '' }, el('td', {}, name, tags), el('td', { className: 'address', textContent: d.address }),
       el('td', {}, presetSelect(d.preset, 'Preset for ' + shown, v => change(`@source ${d.address} ${v}`).then(reload).catch(() => {}))),
       el('td', { className: 'pick' }, pick), el('td', { className: 'actions' }, link, remove));
   });
