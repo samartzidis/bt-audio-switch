@@ -721,7 +721,7 @@ namespace bt
         }
 
         // A source connected (A2DP or AVRCP, whichever comes first): don't inherit another source's volume, but go
-        // back to its own. Windows moves its slider to the volume we report, so the default would make it jump.
+        // back to its own. Some sources (a TV) take over the volume we report, so the default would make theirs jump.
         void begin_source_volume(const uint8_t* addr)
         {
             if (bd_addr_cmp(addr, g_volume_addr) == 0)
