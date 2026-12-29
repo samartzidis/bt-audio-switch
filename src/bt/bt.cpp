@@ -1004,8 +1004,15 @@ namespace bt
                     gap_pin_code_negative(address);
                     break;
                 case HCI_EVENT_USER_CONFIRMATION_REQUEST:
-                    // Secure Simple Pairing, "Just Works": accept any source while we are discoverable
+                    // Secure Simple Pairing, "Just Works": accept any source, but only while we are discoverable.
+                    // Being hidden isn't enough: a device that knows our address can still connect and ask.
                     hci_event_user_confirmation_request_get_bd_addr(packet, address);
+                    if (!g_discoverable)
+                    {
+                        dbg_print("bt: pairing with %s refused, pairing window closed\n", bd_addr_to_str(address));
+                        gap_ssp_confirmation_negative(address);
+                        break;
+                    }
                     dbg_print("bt: pairing with %s\n", bd_addr_to_str(address));
                     gap_ssp_confirmation_response(address);
                     break;
