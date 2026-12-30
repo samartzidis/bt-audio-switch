@@ -113,6 +113,8 @@ Things to check on first use:
 
 The settings page changes the sound over the Pico's USB port: an equalizer, and a leveller that makes quiet speech louder and loud effects quieter. It needs Chrome or Edge on a computer.
 
+![The settings page with everything opened: devices, presets, equalizer with sliders, frequency bars and extra filters, and leveller](docs/images/settings-page.png)
+
 1. Connect the Pico's USB port to the computer. A small read-only drive named **AUDIOSWITCH** appears.
 2. Open **audio-switch.html** on that drive, press **Connect** and choose the Audio Switch (it may be listed as "USB Serial Device"). If another browser opens, use "Open with" and choose Chrome or Edge.
 3. Choose a preset to listen to and adjust it. Changes are heard at once.
