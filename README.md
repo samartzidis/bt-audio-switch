@@ -1,6 +1,6 @@
 # bt-audio-switch
 
-## Bluetooth, equalizer and automatic power on/off for powered monitors
+### Bluetooth, equalizer and automatic power on/off for powered monitors
 
 Raspberry Pi Pico W firmware that turns a pair of powered monitors (e.g. M-Audio BX5) into a Bluetooth speaker which switches itself on and off.
 
