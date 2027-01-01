@@ -234,7 +234,8 @@ namespace settings
     bool store::is_dirty() const
     {
         return memcmp(&current_, &saved_, sizeof(data)) != 0 || // No padding: see the static_assert
-               memcmp(bluetooth_name_, saved_bluetooth_name_, sizeof(bluetooth_name_)) != 0 || new_preferred_ != unchanged;
+               memcmp(bluetooth_name_, saved_bluetooth_name_, sizeof(bluetooth_name_)) != 0 || new_preferred_ != unchanged ||
+               !same_loudness(loudness_, saved_loudness_);
     }
 
     bool store::load_bluetooth_name(const char* stored, size_t size)
@@ -243,6 +244,61 @@ namespace settings
             return false;
         memcpy(bluetooth_name_, stored, size);
         memcpy(saved_bluetooth_name_, stored, size);
+        return true;
+    }
+
+    bool store::load_loudness(const void* stored, size_t size)
+    {
+        loudness_data d;
+        if (size != sizeof(d))
+            return false;
+        memcpy(&d, stored, sizeof(d));
+        if (d.version != LOUDNESS_VERSION ||
+            !std::all_of(std::begin(d.entries), std::end(d.entries), [](const auto& e) { return e.db >= MIN_LOUDNESS && e.db <= 0; }))
+            return false;
+        loudness_ = d;
+        saved_loudness_ = d;
+        return true;
+    }
+
+    int store::loudness_in(const loudness_data& d, const uint8_t* address)
+    {
+        for (const auto& e : d.entries)
+            if (e.db != 0 && memcmp(e.address, address, sizeof(e.address)) == 0)
+                return e.db;
+        return 0;
+    }
+
+    void store::set_loudness(loudness_data& d, const uint8_t* address, int db)
+    {
+        auto* const end = std::end(d.entries);
+        auto* e = std::find_if(d.entries, end, [address](const auto& each) {
+            return each.db != 0 && memcmp(each.address, address, sizeof(each.address)) == 0; });
+        if (db == 0) // Remove it
+        {
+            if (e != end)
+            {
+                std::move(e + 1, end, e);
+                end[-1] = { };
+            }
+            return;
+        }
+        if (e == end) // Add it in front; the oldest falls out when the list is full
+        {
+            std::move_backward(d.entries, end - 1, end);
+            e = d.entries;
+            memcpy(e->address, address, sizeof(e->address));
+        }
+        e->db = (int8_t)db;
+    }
+
+    // In any order: a slider that passes 0 moves its entry to the front
+    bool store::same_loudness(const loudness_data& a, const loudness_data& b)
+    {
+        for (size_t i = 0; i < NUM_LOUDNESS; i++)
+            if ((a.entries[i].db != 0 && loudness_in(b, a.entries[i].address) != a.entries[i].db) ||
+                (b.entries[i].db != 0 && loudness_in(a, b.entries[i].address) != b.entries[i].db))
+                return false;
         return true;
     }
 
@@ -333,7 +389,7 @@ namespace settings
         w.add("],\"slider_filters\":[");
         for (size_t i = 0; i < NUM_SLIDERS; i++)
             w.add("%s[%d,%d,%d]", i == 0 ? "" : ",", (int)SLIDERS[i].type + 1, SLIDERS[i].frequency_hz, SLIDERS[i].q);
-        w.add("],\"max_presets\":%u,\"built_in\":[", (unsigned)MAX_PRESETS);
+        w.add("],\"min_loudness\":%d,\"max_presets\":%u,\"built_in\":[", MIN_LOUDNESS, (unsigned)MAX_PRESETS);
         for (size_t i = 0; i < NUM_BUILT_IN; i++)
             w.add("%s\"%s\"", i == 0 ? "" : ",", factory_[i].name);
         w.add("],\"presets\":[");
@@ -364,8 +420,8 @@ namespace settings
                 new_preferred_ == a_device && memcmp(address, new_preferred_address_, sizeof(new_preferred_address_)) == 0);
             w.add("%s{\"address\":\"", first ? "" : ",");
             w.add_address(address);
-            w.add("\",\"preset\":%u,\"label\":\"%s\",\"name\":\"%s\",\"paired\":%s,\"preferred\":%s}",
-                  (unsigned)preset_for(address), s != nullptr ? s->name : "", paired != nullptr ? paired->name : "",
+            w.add("\",\"preset\":%u,\"loudness\":%d,\"label\":\"%s\",\"name\":\"%s\",\"paired\":%s,\"preferred\":%s}",
+                  (unsigned)preset_for(address), loudness(address), s != nullptr ? s->name : "", paired != nullptr ? paired->name : "",
                   paired != nullptr ? "true" : "false", preferred ? "true" : "false");
             first = false;
         };
@@ -454,15 +510,25 @@ namespace settings
                 memcpy(find(address)->name, name, sizeof(name));
             }
         }
+        else if (p.word("loudness"))
+        {
+            long db;
+            ok = p.address(address) && p.number(&db, { MIN_LOUDNESS, 0 }) && p.at_end();
+            if (ok)
+                set_loudness(loudness_, address, (int)db);
+        }
         else if (p.word("forget"))
         {
             ok = p.address(address) && p.at_end();
-            const bool known = ok && find(address) != nullptr, paired = ok && find_paired(status, address) != nullptr;
+            const bool known = ok && (find(address) != nullptr || loudness(address) != 0 || loudness_in(saved_loudness_, address) != 0);
+            const bool paired = ok && find_paired(status, address) != nullptr;
             ok = known || paired;
             if (ok)
             {
                 remove(current_, address); // Also from the saved settings: it can't be undone
                 remove(saved_, address);
+                set_loudness(loudness_, address, 0);
+                set_loudness(saved_loudness_, address, 0);
                 if (new_preferred_ == a_device && memcmp(address, new_preferred_address_, sizeof(address)) == 0)
                     new_preferred_ = unchanged;
                 r.save = known;
@@ -580,6 +646,7 @@ namespace settings
                     for_now_ = -1; // It may be another one now, or none
                 current_ = saved_;
                 memcpy(bluetooth_name_, saved_bluetooth_name_, sizeof(bluetooth_name_));
+                loudness_ = saved_loudness_;
                 new_preferred_ = unchanged;
             }
         }
@@ -590,6 +657,7 @@ namespace settings
             {
                 saved_ = current_;
                 memcpy(saved_bluetooth_name_, bluetooth_name_, sizeof(bluetooth_name_));
+                saved_loudness_ = loudness_;
                 if (new_preferred_ == no_device)
                     r.action = result::prefer_none;
                 else if (new_preferred_ == a_device && find_paired(status, new_preferred_address_) != nullptr) // Still paired

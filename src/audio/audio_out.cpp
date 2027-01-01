@@ -1,6 +1,7 @@
 #include "audio_out.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 
@@ -62,7 +63,9 @@ namespace audio_out
         uint32_t g_fill_index = 0;
         playback_cb_t g_playback = nullptr;
         uint8_t g_volume = 127;
-        int32_t g_gain_q15 = 32768;
+        int32_t g_gain_q15 = 32768;        // Of the volume
+        float g_loudness = 1;              // Gain of set_loudness()
+        int32_t g_output_gain_q15 = 32768; // Both together, never above 1
         int16_t g_signal_threshold = 0;
         uint32_t g_last_signal_ms = 0;
         dsp::processor g_dsp;
@@ -130,8 +133,13 @@ namespace audio_out
             return v * v * 32768 / (127 * 127);
         }
 
+        void update_output_gain()
+        {
+            g_output_gain_q15 = (int32_t)(g_gain_q15 * g_loudness + 0.5f);
+        }
+
         // Note when the source's audio, at the current volume, is not silent. Before the equalizer and leveller, whose
-        // boost could otherwise keep the speakers on with noise.
+        // boost could otherwise keep the speakers on with noise, and without the loudness, which could switch them off.
         void measure(const int16_t* samples, uint32_t count)
         {
             int32_t peak = 0;
@@ -145,7 +153,7 @@ namespace audio_out
         void apply_volume(int16_t* samples, uint32_t count)
         {
             for (uint32_t i = 0; i < count; i++)
-                samples[i] = (int16_t)((samples[i] * g_gain_q15) >> 15);
+                samples[i] = (int16_t)((samples[i] * g_output_gain_q15) >> 15);
         }
 
         void copy_for_capture(const uint32_t* frames)
@@ -227,6 +235,7 @@ namespace audio_out
         {
             g_volume = std::min<uint8_t>(volume, 127);
             g_gain_q15 = gain_q15_for_volume(g_volume);
+            update_output_gain();
         }
 
         void sink_start_stream()
@@ -326,6 +335,12 @@ namespace audio_out
     uint8_t volume()
     {
         return g_volume;
+    }
+
+    void set_loudness(int db)
+    {
+        g_loudness = std::pow(10.0f, std::min(db, 0) / 20.0f);
+        update_output_gain();
     }
 
     void set_preset(const dsp::preset& preset)

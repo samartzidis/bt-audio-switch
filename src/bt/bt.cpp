@@ -112,7 +112,11 @@ namespace bt
         constexpr uint32_t RECONNECT_FIRST_DELAY_MS = 2000;   // First try after the stack is up
         constexpr uint32_t NAMES_TAG = ((uint32_t)'A' << 24) | ('N' << 16) | ('A' << 8) | 'M'; // Names of paired devices, likewise
         constexpr uint32_t LOCAL_NAME_TAG = ((uint32_t)'A' << 24) | ('L' << 16) | ('N' << 8) | 'M'; // Our own name, if changed
+        constexpr uint32_t LOUDNESS_TAG = ((uint32_t)'A' << 24) | ('L' << 16) | ('D' << 8) | 'N'; // How much sources are turned down
         constexpr uint32_t NAME_REQUEST_DELAY_MS = 3000;      // After a source connected, when the connection has settled
+        // How long a device may take to answer when we connect to it, in units of 0.625 ms: 5.12 s, the Bluetooth default.
+        // BTstack's is 15 s, and a device asked for on the settings page may have to wait for the preferred one's attempt
+        constexpr uint16_t PAGE_TIMEOUT = 0x2000;
         constexpr uint32_t AVRCP_CONNECT_DELAY_MS = 1500;     // After we connected A2DP: AVRCP, unless the source did
         constexpr uint32_t VOLUME_WAIT_MS = 2000;             // Streaming with AVRCP up this long without a volume: full scale
         constexpr uint32_t VOLUME_WAIT_NO_AVRCP_MS = 10000;   // The same when the source doesn't connect AVRCP
@@ -251,7 +255,7 @@ namespace bt
         // g_settings_replies holds an entry
         static_assert(sizeof(SOUND_PRESETS) / sizeof(SOUND_PRESETS[0]) == settings::NUM_BUILT_IN);
         // Flash bank of 4 KB: the settings twice while they are being replaced, the names and 16 link keys of 36 bytes
-        static_assert(2 * sizeof(settings::data) + sizeof(device_names::data) + NVM_NUM_LINK_KEYS * 36 + 200 <= 4096);
+        static_assert(2 * sizeof(settings::data) + 2 * sizeof(settings::loudness_data) + sizeof(device_names::data) + NVM_NUM_LINK_KEYS * 36 + 200 <= 4096);
         settings::store g_settings(SOUND_PRESETS);
         queue_t g_settings_lines;   // core 0 -> core 1
         queue_t g_settings_replies; // core 1 -> core 0
@@ -496,6 +500,36 @@ namespace bt
                 dbg_print("bt: saving the sound settings failed\n");
         }
 
+        void load_loudness()
+        {
+            const btstack_tlv_t* tlv;
+            void* context;
+            settings::loudness_data stored;
+            const int size = get_tlv(&tlv, &context) ? tlv->get_tag(context, LOUDNESS_TAG, (uint8_t*)&stored, sizeof(stored)) : 0;
+            if (size > 0 && !g_settings.load_loudness(&stored, (size_t)size))
+                dbg_print("bt: stored loudness not usable\n");
+        }
+
+        // Only if it has changed: most saves don't change it
+        void save_loudness()
+        {
+            const btstack_tlv_t* tlv;
+            void* context;
+            if (!get_tlv(&tlv, &context))
+                return;
+            settings::loudness_data stored = { settings::LOUDNESS_VERSION, { } }; // None, if there is nothing stored
+            tlv->get_tag(context, LOUDNESS_TAG, (uint8_t*)&stored, sizeof(stored));
+            if (memcmp(&stored, &g_settings.saved_loudness(), sizeof(stored)) != 0 && // No padding: see its static_assert
+                tlv->store_tag(context, LOUDNESS_TAG, (const uint8_t*)&g_settings.saved_loudness(), sizeof(stored)) != 0)
+                dbg_print("bt: saving the loudness failed\n");
+        }
+
+        // Of the source the volume belongs to
+        void apply_loudness()
+        {
+            audio_out::set_loudness(g_settings.loudness(g_volume_addr));
+        }
+
         const uint8_t* current_source()
         {
             return g_a2dp.a2dp_cid != 0 ? g_a2dp.addr : nullptr;
@@ -608,11 +642,14 @@ namespace bt
             const settings::result result = g_settings.handle(line, status, g_settings_reply, sizeof(g_settings_reply));
             if (result.sound_changed)
                 apply_sound_preset();
+            if (result.sound_changed || result.save) // Also when a device is forgotten
+                apply_loudness();
             apply_local_name();
             if (result.save)
             {
                 save_settings();
                 save_local_name();
+                save_loudness();
             }
             if (result.action == settings::result::unpair)
                 unpair(result.address);
@@ -729,6 +766,7 @@ namespace bt
             if (g_volume_decided)
                 remember_source_volume();
             bd_addr_copy(g_volume_addr, addr);
+            apply_loudness();
             g_volume_decided = false;
             uint8_t volume = DEFAULT_VOLUME;
             for (const source_volume& known : g_source_volumes)
@@ -1399,10 +1437,10 @@ namespace bt
 
         void print_status()
         {
-            printf("bt: %s%s, volume %u/127%s, audio_out underruns %lu, last signal %lu ms ago\n",
+            printf("bt: %s%s, volume %u/127%s, turned down %d dB, audio_out underruns %lu, last signal %lu ms ago\n",
                    g_a2dp.a2dp_cid != 0 ? "connected to " : "not connected",
                    g_a2dp.a2dp_cid != 0 ? bd_addr_to_str(g_a2dp.addr) : "",
-                   g_source_volume, FIXED_FULL_VOLUME ? " (not applied: FIXED_FULL_VOLUME)" : "",
+                   g_source_volume, FIXED_FULL_VOLUME ? " (not applied: FIXED_FULL_VOLUME)" : "", -g_settings.loudness(g_volume_addr),
                    (unsigned long)audio_out::underrun_count(),
                    audio_out::last_signal_ms() == 0 ? 0ul
                        : (unsigned long)(btstack_run_loop_get_time_ms() - audio_out::last_signal_ms()));
@@ -1554,6 +1592,7 @@ namespace bt
             gap_connectable_control(1);
             gap_set_default_link_policy_settings(LM_LINK_POLICY_ENABLE_ROLE_SWITCH | LM_LINK_POLICY_ENABLE_SNIFF_MODE);
             gap_set_allow_role_switch(true);
+            gap_set_page_timeout(PAGE_TIMEOUT);
 
             g_hci_event_callback_registration.callback = &hci_packet_handler;
             hci_add_event_handler(&g_hci_event_callback_registration);
@@ -1598,6 +1637,7 @@ namespace bt
 
         setup();
         load_settings();
+        load_loudness();
         load_names();
         apply_sound_preset();
         load_preferred(); // The key-value store is up since cyw43_arch_init(): known before the first status request

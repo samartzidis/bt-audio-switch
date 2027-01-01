@@ -31,6 +31,9 @@ namespace audio_out
     /// Current volume, 0..127 (AVRCP absolute volume).
     uint8_t volume();
 
+    /// Turn the source down by this much (dB, 0 or less), besides the volume. Silence detection doesn't count it.
+    void set_loudness(int db);
+
     /// Equalizer and leveller settings, applied before the volume. From the BTstack run loop, also while playing.
     void set_preset(const dsp::preset& preset);
 

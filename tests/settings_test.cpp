@@ -194,7 +194,8 @@ static void test_bad_commands_change_nothing()
              "@leveller 1 2 -350 30 100 -650 5 300", "@leveller 1 1 -350 30 181 -650 5 300", "@leveller 1 1 -350 30 100 -650 5",
              "@prefer 40:D1:33:0C:36:AD", "@prefer", "@prefer none x", "@prefer nonex", "@connect none", "@connect 40:D1:33:0C:36:AD", "@connect", "@disconnect", "@name 1", "@name 1 A name too long", "@name 1 a\"b", "@name 1 a\\b", "@name 0 Flat2", "@factory 0", "@factory 4", "@remove 0", "@remove 4", "@remove", "@remove 1 2", "@add 4 Name", "@add 1", "@add 1 A name too long", "@add -1 Name", "@copy 4 Name", "@copy 1", "@copy 1 a\"b", "@save now",
              "@source 40:D1:33:0C:36 1", "@source 40:D1:33:0C:36:AG 1", "@source 40:D1:33:0C:36:AD 4", "@source 40:D1:33:0C:36:AD:01 1",
-             "@forget 40:D1:33:0C:36:AD", "@label 40:D1:33:0C:36:AD sixteen letters!", "@label 4" })
+             "@forget 40:D1:33:0C:36:AD", "@label 40:D1:33:0C:36:AD sixteen letters!", "@label 4",
+             "@loudness 40:D1:33:0C:36:AD", "@loudness 40:D1:33:0C:36:AD 1", "@loudness 40:D1:33:0C:36:AD -25", "@loudness 40:D1:33:0C:36:AD -3 4", "@loudness -3" })
     {
         const std::string reply = send(s, line);
         CHECK(contains(reply, "\"t\":\"error\""));
@@ -214,7 +215,7 @@ static void test_each_source_has_its_preset()
     CHECK(ok(send(s, "@source ac:41:6a:fa:89:03 0")));
     CHECK(s.preset_for(ECHO) == 0);
     CHECK(ok(send(s, "@label AC:41:6A:FA:89:03 Echo Dot")));
-    CHECK(contains(send(s, "@get"), "{\"address\":\"AC:41:6A:FA:89:03\",\"preset\":0,\"label\":\"Echo Dot\",\"name\":\"\",\"paired\":false,\"preferred\":false}"));
+    CHECK(contains(send(s, "@get"), "{\"address\":\"AC:41:6A:FA:89:03\",\"preset\":0,\"loudness\":0,\"label\":\"Echo Dot\",\"name\":\"\",\"paired\":false,\"preferred\":false}"));
     CHECK(ok(send(s, "@forget 40:D1:33:0C:36:AD")));
     CHECK(s.preset_for(PC) == 1 && s.preset_for(ECHO) == 0);
 
@@ -326,9 +327,9 @@ static void test_paired_devices()
     send(s, "@label 40:D1:33:0C:36:AD PC");
     send(s, "@source 01:02:03:04:05:06 2");
     CHECK(contains(send(s, "@get", status), "\"devices\":["
-        "{\"address\":\"40:D1:33:0C:36:AD\",\"preset\":1,\"label\":\"PC\",\"name\":\"WORKPC\",\"paired\":true,\"preferred\":false},"
-        "{\"address\":\"AC:41:6A:FA:89:03\",\"preset\":3,\"label\":\"\",\"name\":\"\",\"paired\":true,\"preferred\":true},"
-        "{\"address\":\"01:02:03:04:05:06\",\"preset\":2,\"label\":\"\",\"name\":\"\",\"paired\":false,\"preferred\":false}]"));
+        "{\"address\":\"40:D1:33:0C:36:AD\",\"preset\":1,\"loudness\":0,\"label\":\"PC\",\"name\":\"WORKPC\",\"paired\":true,\"preferred\":false},"
+        "{\"address\":\"AC:41:6A:FA:89:03\",\"preset\":3,\"loudness\":0,\"label\":\"\",\"name\":\"\",\"paired\":true,\"preferred\":true},"
+        "{\"address\":\"01:02:03:04:05:06\",\"preset\":2,\"loudness\":0,\"label\":\"\",\"name\":\"\",\"paired\":false,\"preferred\":false}]"));
     CHECK(contains(send(s, "@status", status), "\"devices\":5"));
     send(s, "@save");
 
@@ -406,6 +407,61 @@ static void test_bluetooth_name()
     CHECK(!restarted.load_bluetooth_name(stored, sizeof(stored)) && std::string(restarted.bluetooth_name()) == "Kitchen");
 }
 
+static void test_loudness()
+{
+    settings::store s(SOUND_PRESETS);
+    const settings::device devices[1] = { { { 0x40, 0xD1, 0x33, 0x0C, 0x36, 0xAD }, "WORKPC", false } };
+    settings::live_status status = NOBODY;
+    status.devices = devices;
+    status.num_devices = 1;
+    CHECK(s.loudness(PC) == 0 && !s.is_dirty());
+
+    // Heard at once; undone and saved like the other settings, and the sound settings aren't touched
+    CHECK(ok(send(s, "@loudness 40:D1:33:0C:36:AD -6", status)) && g_result.sound_changed && !g_result.save);
+    CHECK(s.loudness(PC) == -6 && s.loudness(ECHO) == 0 && s.is_dirty());
+    CHECK(contains(send(s, "@get", status), "\"preset\":0,\"loudness\":-6,\"label\":\"\",\"name\":\"WORKPC\""));
+    CHECK(std::memcmp(&s.current(), &s.saved(), sizeof(settings::data)) == 0);
+    CHECK(ok(send(s, "@undo")) && g_result.sound_changed && s.loudness(PC) == 0 && !s.is_dirty());
+    CHECK(ok(send(s, "@loudness 40:D1:33:0C:36:AD -6")) && ok(send(s, "@loudness 40:D1:33:0C:36:AD 0")) && !s.is_dirty());
+    CHECK(ok(send(s, "@loudness 40:D1:33:0C:36:AD -6")) && ok(send(s, "@loudness AC:41:6A:FA:89:03 -24")));
+    CHECK(s.saved_loudness().entries[0].db == 0);
+    CHECK(ok(send(s, "@save")) && g_result.save && !s.is_dirty() && s.saved_loudness().entries[0].db == -24);
+
+    // Through 0 and back is no change, although it is in another place then
+    CHECK(ok(send(s, "@loudness 40:D1:33:0C:36:AD 0")) && s.is_dirty());
+    CHECK(ok(send(s, "@loudness 40:D1:33:0C:36:AD -6")) && !s.is_dirty());
+    CHECK(ok(send(s, "@loudness 40:D1:33:0C:36:AD -7")) && s.is_dirty() && ok(send(s, "@undo")));
+
+    settings::store restarted(SOUND_PRESETS);
+    settings::loudness_data stored = s.saved_loudness();
+    CHECK(!restarted.load_loudness(&stored, sizeof(stored) - 1));
+    CHECK(restarted.load_loudness(&stored, sizeof(stored)));
+    CHECK(restarted.loudness(PC) == -6 && restarted.loudness(ECHO) == -24 && !restarted.is_dirty());
+    for (const int bad : { 1, -25 })
+    {
+        stored.entries[3].db = (int8_t)bad;
+        CHECK(!restarted.load_loudness(&stored, sizeof(stored)));
+    }
+    stored = s.saved_loudness();
+    stored.version++;
+    CHECK(!restarted.load_loudness(&stored, sizeof(stored)) && restarted.loudness(PC) == -6);
+
+    // Forgotten with the device, for good
+    CHECK(ok(send(s, "@forget 40:D1:33:0C:36:AD", status)) && g_result.save && g_result.action == settings::result::unpair);
+    CHECK(s.loudness(PC) == 0 && s.loudness(ECHO) == -24 && !s.is_dirty());
+    CHECK(ok(send(s, "@undo")) && s.loudness(PC) == 0);
+
+    for (int i = 0; i < 16; i++) // Full: the oldest goes
+    {
+        CHECK(s.loudness(ECHO) == -24);
+        char line[64];
+        std::snprintf(line, sizeof(line), "@loudness 01:02:03:04:05:%02X -%d", i, i + 1);
+        CHECK(ok(send(s, line)));
+    }
+    const uint8_t first[6] = { 1, 2, 3, 4, 5, 0 }, last[6] = { 1, 2, 3, 4, 5, 15 };
+    CHECK(s.loudness(ECHO) == 0 && s.loudness(first) == -1 && s.loudness(last) == -16);
+}
+
 static void test_replies()
 {
     settings::store s(SOUND_PRESETS);
@@ -418,7 +474,7 @@ static void test_replies()
     CHECK(contains(send(s, "@get"), "\"leveller\":[1,-300,20,50,-600,10,500],\"leveller_defaults\":[1,-350,50,120,-650,5,300]"));
 
     CHECK(contains(send(s, "@get"), "\"sliders\":[60,250,1000,3000,10000],\"slider_filters\":[[2,110,70],[1,250,70],[1,1000,70],[1,3000,70],[3,7000,70]],"));
-    CHECK(contains(send(s, "@get"), "\"max_presets\":10,\"built_in\":[\"Flat\",\"Dialogue\",\"Night\",\"Music\"],\"presets\":[{\"name\":\"Flat\""));
+    CHECK(contains(send(s, "@get"), "\"min_loudness\":-24,\"max_presets\":10,\"built_in\":[\"Flat\",\"Dialogue\",\"Night\",\"Music\"],\"presets\":[{\"name\":\"Flat\""));
     CHECK(contains(send(s, "@get"), "{\"name\":\"Night\",\"first_name\":\"Night\",\"built_in\":2,"));
 
     // The longest possible reply fits
@@ -441,7 +497,10 @@ static void test_replies()
     }
     std::vector<settings::device> devices(16);
     for (uint8_t i = 0; i < 16; i++)
+    {
         devices[i] = { { 1, 2, 3, 4, 5, i }, "thirty-one letters and symbols!", i == 0 };
+        CHECK(ok(send(s, "@loudness 01:02:03:04:05:0" + std::string(1, "0123456789ABCDEF"[i]) + " -24")));
+    }
     settings::live_status status = NOBODY;
     status.devices = devices.data();
     status.num_devices = devices.size();
@@ -464,6 +523,7 @@ int main()
     test_save_undo_and_load();
     test_paired_devices();
     test_bluetooth_name();
+    test_loudness();
     test_replies();
 
     std::printf("settings: %d checks, %d failures\n", g_checks, g_failures);

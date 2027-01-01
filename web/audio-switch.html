@@ -104,13 +104,17 @@
   table { width: 100%; border-collapse: collapse; }
   th { text-align: left; font-weight: 400; font-size: 13px; color: var(--muted); padding: 4px 8px 4px 0; }
   td { border-top: 1px solid var(--grid); padding: 8px 8px 8px 0; }
-  td input[type=text] { width: 100%; }
+  td input[type=text] { width: 100%; min-width: 110px; }
+  .wide { overflow-x: auto; margin: 0 -4px; padding: 0 4px; } /* Scrolls in a narrow window; room for the focus outline */
   .address { font-size: 13px; color: var(--muted); white-space: nowrap; }
   #bar { display: flex; gap: 8px; align-items: center; }
   #ownname { display: grid; grid-template-columns: auto minmax(0, 260px); gap: 6px 12px; align-items: center; border-top: 1px solid var(--grid); margin-top: 8px; padding-top: 16px; }
   .tag { display: inline-block; margin: 4px 8px 0 0; font-size: 13px; color: var(--muted); }
   tr.connected input, tr.connected input::placeholder, tr.connected .address { color: var(--text); font-weight: 700; opacity: 1; }
   td.pick { text-align: center; }
+  .loudness { display: flex; align-items: center; gap: 8px; }
+  .loudness input { width: 84px; }
+  .loudness output { min-width: 46px; font-size: 13px; white-space: nowrap; font-variant-numeric: tabular-nums; }
   td.actions { text-align: right; white-space: nowrap; padding-right: 0; }
   td.actions button { margin-left: 8px; }
   th.pick { text-align: center; padding-right: 8px; }
@@ -121,7 +125,8 @@
   dialog .buttons { flex: 1 0 100%; display: flex; gap: 8px; margin-top: 8px; }
   dialog form { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
   [hidden] { display: none !important; }
-  @media (max-width: 640px) { #spectrum .bands span:not(:nth-child(4n+2)) { visibility: hidden; } .filter { grid-template-columns: 1fr 1fr; } .address, header:has(#bar:not([hidden])) :is(h1, #state) { display: none; } }
+  @media (max-width: 800px) { .address { display: none; } }
+  @media (max-width: 640px) { #spectrum .bands span:not(:nth-child(4n+2)) { visibility: hidden; } .filter { grid-template-columns: 1fr 1fr; } header:has(#bar:not([hidden])) :is(h1, #state) { display: none; } }
 </style>
 <script>try { document.documentElement.dataset.theme = localStorage.getItem('theme') || ''; } catch (e) { /* Not allowed: as the system */ }</script>
 </head>
@@ -145,11 +150,11 @@
   <div id="settings" hidden>
     <section>
       <h2>Devices</h2>
-      <p>Each device switches to its own preset when it connects. When nothing is connected, the Audio Switch connects to the default device by itself, if there is one.</p>
-      <table>
-        <thead><tr><th>Name</th><th class="address">Address</th><th>Preset</th><th class="pick">Default</th><th></th></tr></thead>
+      <p>Each device switches to its own preset when it connects. When nothing is connected, the Audio Switch connects to the default device by itself, if there is one. If a device is louder than the others, turn it down with Loudness.</p>
+      <div class="wide"><table>
+        <thead><tr><th>Name</th><th class="address">Address</th><th>Preset</th><th>Loudness</th><th class="pick">Default</th><th></th></tr></thead>
         <tbody id="devices"></tbody>
-      </table>
+      </table></div>
       <div id="ownname">
         <label for="btname">Bluetooth name of the Audio Switch</label>
         <input type="text" id="btname" maxlength="24" placeholder="Audio Switch" aria-describedby="btnamehint">
@@ -391,7 +396,7 @@ function change(command, key) {
 
 async function reload() {
   settings = await send('@get');
-  if (!settings.slider_filters) throw Object.assign(new Error(), { name: 'Firmware' });
+  if (!settings.min_loudness) throw Object.assign(new Error(), { name: 'Firmware' });
   const status = await send('@status');
   source = status.source || null;
   connecting = status.connecting;
@@ -559,7 +564,7 @@ function showAll() {
 function askRemoveDevice(d, shown) {
   askRemove(shown, d.paired
     ? `This ${d.address === source ? 'disconnects and unpairs' : 'unpairs'} it now and can't be undone. To use it again, remove "${settings.bluetooth_name}" on that device too, then pair them again.`
-    : 'This removes its name and preset now and can\'t be undone.', () => change('@forget ' + d.address).then(reload).catch(() => {}));
+    : 'This removes its name, preset and loudness now and can\'t be undone.', () => change('@forget ' + d.address).then(reload).catch(() => {}));
 }
 
 function askRemove(name, text, remove) {
@@ -725,8 +730,24 @@ function presetSelect(value, label, onChange) {
   return s;
 }
 
+let devicesSkipped = false; // The list changed while a loudness slider was being dragged
+
+function loudnessSlider(d, shown) {
+  const range = el('input', { type: 'range', min: settings.min_loudness, max: 0, value: d.loudness, title: 'Turns this device down. Double-click for 0.' });
+  const value = el('output');
+  const show = () => { range.ariaValueText = value.textContent = `${range.value.replace('-', '\u2212')} dB`; };
+  range.setAttribute('aria-label', `Loudness of ${shown}`);
+  range.oninput = () => { d.loudness = +range.value; show(); change(`@loudness ${d.address} ${range.value}`, 'loudness' + d.address); };
+  range.ondblclick = () => { range.value = 0; range.oninput(); };
+  range.onchange = () => { if (devicesSkipped) setTimeout(refreshDevices); }; // Once it is released
+  show();
+  return el('div', { className: 'loudness' }, range, value);
+}
+
 function showDevices() {
   if ($('devices').contains(document.activeElement) && document.activeElement.type === 'text') return; // Being typed in
+  devicesSkipped = $('devices').querySelector('input[type=range]:active') !== null;
+  if (devicesSkipped) return;
   const rows = settings.devices.map(d => {
     const shown = deviceName(d.address);
     const name = el('input', { type: 'text', value: d.label, placeholder: d.name || 'Give it a name', maxLength: 15 });
@@ -750,10 +771,10 @@ function showDevices() {
     remove.onclick = () => askRemoveDevice(d, shown);
     return el('tr', { className: d.address === source ? 'connected' : '' }, el('td', {}, name, tags), el('td', { className: 'address', textContent: d.address }),
       el('td', {}, presetSelect(d.preset, 'Preset for ' + shown, v => change(`@source ${d.address} ${v}`).then(reload).catch(() => {}))),
-      el('td', { className: 'pick' }, pick), el('td', { className: 'actions' }, link, remove));
+      el('td', {}, loudnessSlider(d, shown)), el('td', { className: 'pick' }, pick), el('td', { className: 'actions' }, link, remove));
   });
   rows.push(el('tr', {}, el('td', { textContent: 'New devices' }), el('td', { className: 'address' }),
-    el('td', {}, presetSelect(settings.default, 'Preset for new devices', v => change('@default ' + v).then(reload).catch(() => {}))), el('td'), el('td')));
+    el('td', {}, presetSelect(settings.default, 'Preset for new devices', v => change('@default ' + v).then(reload).catch(() => {}))), el('td'), el('td'), el('td')));
   $('devices').replaceChildren(...rows);
 }
 

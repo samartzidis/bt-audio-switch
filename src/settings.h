@@ -20,7 +20,8 @@
 ///   @default <preset>                       preset for sources not seen before
 ///   @source <address> <preset>              preset for a source, from the next time it connects
 ///   @label <address> <name>                 name shown for a source
-///   @forget <address>                       remove a source: its preset, name and pairing, at once and for good
+///   @loudness <address> <dB>                turn a source down, -24 to 0, so that it matches the others; heard at once
+///   @forget <address>                       remove a source: its preset, name, loudness and pairing, at once and for good
 ///   @connect <address>                      connect to a paired device; it replaces the connected one
 ///   @disconnect                             disconnect the connected source, without reconnecting by itself
 ///   @prefer <address>                       the paired device to reconnect to by itself, or "none"; from @save on
@@ -113,6 +114,22 @@ namespace settings
 
     constexpr size_t BLUETOOTH_NAME_SIZE = 25; // With the 0 at the end
 
+    /// How much sources are turned down, below the volume they set themselves. Only down: one that plays at full scale
+    /// has no room above. Stored separately, so it has its own version.
+    constexpr int MIN_LOUDNESS = -24; // dB
+    constexpr uint16_t LOUDNESS_VERSION = 1;
+    constexpr size_t NUM_LOUDNESS = 16; // As many as there can be pairings
+    struct loudness_data
+    {
+        uint16_t version;
+        struct
+        {
+            uint8_t address[6];
+            int8_t db;        // 0: not used
+        } entries[NUM_LOUDNESS]; // Most recently added first
+    };
+    static_assert(sizeof(loudness_data) == 2 + NUM_LOUDNESS * 7);
+
     /// A paired device
     struct device
     {
@@ -163,6 +180,11 @@ namespace settings
         const char* bluetooth_name() const { return bluetooth_name_; }
         const char* saved_bluetooth_name() const { return saved_bluetooth_name_; }
 
+        /// How much to turn a source down, in dB: MIN_LOUDNESS..0. Changed and saved with the rest, but stored separately.
+        int loudness(const uint8_t* address) const { return loudness_in(loudness_, address); }
+        bool load_loudness(const void* stored, size_t size);
+        const loudness_data& saved_loudness() const { return saved_loudness_; }
+
         /// Carry out a command line (without the line end) and write the reply. `size` must be at least REPLY_SIZE.
         static constexpr size_t REPLY_SIZE = 8000;
         result handle(const char* line, const live_status& status, char* reply, size_t size);
@@ -181,6 +203,9 @@ namespace settings
     private:
         source* find(const uint8_t* address);
         static void remove(data& from, const uint8_t* address);
+        static int loudness_in(const loudness_data& d, const uint8_t* address);
+        static void set_loudness(loudness_data& d, const uint8_t* address, int db);
+        static bool same_loudness(const loudness_data& a, const loudness_data& b);
         static preset from_factory(const factory_preset& f);
         static bool is_valid(const preset& p);
         void remove_preset(size_t index);
@@ -192,6 +217,8 @@ namespace settings
         data saved_ = { };
         char bluetooth_name_[BLUETOOTH_NAME_SIZE] = { };
         char saved_bluetooth_name_[BLUETOOTH_NAME_SIZE] = { };
+        loudness_data loudness_ = { LOUDNESS_VERSION, { } };
+        loudness_data saved_loudness_ = loudness_;
         // The device to prefer once saved. Which one is preferred now is the caller's business (device::preferred)
         enum { unchanged, a_device, no_device } new_preferred_ = unchanged;
         uint8_t new_preferred_address_[6] = { };

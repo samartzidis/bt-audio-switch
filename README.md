@@ -13,7 +13,7 @@ Raspberry Pi Pico W firmware that turns a pair of powered monitors (e.g. M-Audio
 - **Pairing.** The Pico is discoverable only while nothing is paired (first setup) or for 2 minutes after a click of its button. At any other time it refuses new devices. Devices that have paired once connect directly at any time, without it being discoverable.
 - **Button.** The Pico's own BOOTSEL button (or an optional push button on GP14). A single click opens the 2-minute pairing window, also while something plays. A long press (3 s) disconnects the current source; the LED then flickers fast while the button stays held. Held on to 10 s, it forgets all pairings, and the LED flickers much faster until the button is released; the Pico is then discoverable for setup again.
 - **LED.** Double blink: discoverable. Short blink every 2 s: waiting for a paired source. Steady: connected, nothing playing. Fast flashing: playing.
-- **Volume.** Sources that support AVRCP absolute volume control it; it is applied digitally before the DAC. Sources that don't, such as an Echo Dot, adjust their own audio and are played at full scale. Each device gets its last volume back when it returns, until the Pico restarts; a device it does not know yet starts at 25 %, unless it sets a volume itself. With `FIXED_FULL_VOLUME = true` in `src/board.h` it is ignored and the output always plays at full scale, for setting the level on the monitors' own knobs (never use that with headphones).
+- **Volume.** Sources that support AVRCP absolute volume control it; it is applied digitally before the DAC. Sources that don't, such as an Echo Dot, adjust their own audio and are played at full scale. Each device gets its last volume back when it returns, until the Pico restarts; a device it does not know yet starts at 25 %, unless it sets a volume itself. A device that is louder than the others can be turned down on the settings page. With `FIXED_FULL_VOLUME = true` in `src/board.h` it is ignored and the output always plays at full scale, for setting the level on the monitors' own knobs (never use that with headphones).
 
 Built on the Pico SDK 2.3.1 and its BTstack, with no Arduino layer. The firmware is in C\+\+.
 
@@ -135,7 +135,7 @@ You can adjust, rename and remove all of them except Flat. **Add preset** adds y
 
 Each Bluetooth device remembers its own preset and switches to it when it connects. New devices start with Flat.
 
-The **Devices** list shows all paired devices. There you can name them, connect or disconnect one, choose the default (preferred) device that the Pico reconnects to, and remove a device, which also unpairs it. Connecting, disconnecting and removing happen at once; press Save to keep the other changes. Names come from the devices themselves when they next connect. Below the list, you can change the Pico's own Bluetooth name (up to 24 characters; empty for "Audio Switch").
+The **Devices** list shows all paired devices. There you can name them, turn one down with its Loudness slider, connect or disconnect one, choose the default (preferred) device that the Pico reconnects to, and remove a device, which also unpairs it. Connecting, disconnecting and removing happen at once; press Save to keep the other changes. Names come from the devices themselves when they next connect. Below the list, you can change the Pico's own Bluetooth name (up to 24 characters; empty for "Audio Switch").
 
 Only one program can use the port at a time. If connecting fails, close other programs that use it.
 
