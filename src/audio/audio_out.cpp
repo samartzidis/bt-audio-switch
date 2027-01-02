@@ -129,8 +129,11 @@ namespace audio_out
 
         void set_sample_rate(uint32_t sample_rate)
         {
+            // A whole number of system clock cycles per frame, so that all frames are equally long: otherwise the DAC's
+            // clock has jitter. Less than 0.02 % off; the sources follow.
+            const uint32_t frame_cycles = (clock_get_hz(clk_sys) + sample_rate / 2) / sample_rate;
             // Two PIO cycles per bit clock, 64 bit clocks per frame. 16.8 fixed-point divider.
-            const uint32_t divider = clock_get_hz(clk_sys) * 2 / sample_rate;
+            const uint32_t divider = frame_cycles * 256 / 128;
             pio_sm_set_clkdiv_int_frac8(g_pio, g_sm, divider >> 8u, divider & 0xffu);
             g_sample_rate = sample_rate;
         }
