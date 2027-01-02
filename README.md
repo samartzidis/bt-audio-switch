@@ -2,11 +2,11 @@
 
 ### Bluetooth, equalizer and automatic power on/off for powered monitors
 
-Raspberry Pi Pico W firmware that turns a pair of powered monitors (e.g. M-Audio BX5) into a Bluetooth speaker which switches itself on and off.
+Raspberry Pi Pico W firmware that turns a pair of powered monitors (e.g. M-Audio BX5) into a multi-device switching Bluetooth speaker, which also switches the speakers on and off.
 
-![An Echo Dot streams music over Bluetooth to the audio-switch, which switches the monitors' mains power on with music and off after 5 minutes of silence, and sends the audio to them over a cable](docs/images/system-overview.svg)
+![An Echo Dot streams music over Bluetooth to the audio-switch, and a computer plays through it over USB. It switches the monitors' mains power on with sound and off after 5 minutes of silence, and sends the audio to them over a cable](docs/images/system-overview.svg)
 
-- **Bluetooth audio sink.** An Echo Dot, phone or computer connects over Bluetooth (A2DP, SBC codec) and plays audio. The Pico decodes it and sends it over I2S to a PCM5102A DAC, whose line output feeds the monitors.
+- **Bluetooth audio sink.** An Echo Dot, phone or computer connects over Bluetooth (A2DP, SBC codec, up to 328 kbit/s at 44.1 kHz) and plays audio. The Pico decodes it and sends it over I2S to a PCM5102A DAC, whose line output feeds the monitors.
 - **USB speaker.** A computer connected to the Pico's USB port can also play through it, in 16 or 24 bit at 44.1 or 48 kHz, with no driver to install. It is heard while no Bluetooth source plays: one that starts takes over, and the computer comes back when it pauses or disconnects.
 - **Automatic speaker power.** A relay switches the monitors' mains power. It turns on when a stream starts or audio is heard, and off after 5 minutes with nothing above the silence threshold. A silent but open stream, which some sources keep up, also counts as nothing playing.
 - **One source at a time, last one wins.** When a second paired device connects, the Pico drops the current source and plays the new one. The computer on USB stays connected meanwhile, but is silent while a Bluetooth source plays.
