@@ -470,6 +470,105 @@ static void test_quiet_sound_keeps_its_detail()
     }
 }
 
+/// The response of the width for the difference between the channels, in floating point
+static double expected_width(double frequency, double width, int rate)
+{
+    const std::complex<double> z = std::polar(1.0, -2 * PI * frequency / rate);
+    const auto low_pass = [&](double f) { const double k = 1 - std::exp(-2 * PI * f / rate); return k / (1.0 - (1 - k) * z); };
+    const std::complex<double> h = 0.5 * width * std::pow(z, std::round(rate * 0.00019)) * low_pass(3000) * (1.0 - low_pass(300));
+    return 20 * std::log10(std::abs((1.0 + h) / (1.0 - h)));
+}
+
+static void test_width()
+{
+    dsp::preset wide = eq({ });
+    for (const int rate : { 44100, 48000 })
+        for (const float width : { 0.3f, 1.0f })
+        {
+            wide.width = width;
+            for (const double frequency : { 50, 100, 300, 500, 1000, 2000, 4000, 8000, 15000 })
+            {
+                dsp::processor p;
+                p.set_sample_rate((uint32_t)rate);
+                p.set_preset(wide);
+                CHECK(!p.is_bypassed());
+                // The same in both channels: unchanged. Opposite: as calculated, and still the same on both sides
+                const audio same = run(p, sine(frequency, amplitude(-20), 1, 1, rate)), opposite = run(p, sine(frequency, amplitude(-20), 1, -1, rate));
+                CHECK_NEAR(level_at(same, frequency, 0.4, 0.9, 0, rate), -20, 0.02);
+                CHECK_NEAR(level_at(opposite, frequency, 0.4, 0.9, 0, rate), -20 + expected_width(frequency, width, rate), 0.1);
+                CHECK_NEAR(level_at(opposite, frequency, 0.4, 0.9, 1, rate), level_at(opposite, frequency, 0.4, 0.9, 0, rate), 0.02);
+            }
+        }
+
+    // A sound on the left only: some of it appears on the right, upside down
+    wide.width = 1;
+    dsp::processor p;
+    p.set_preset(wide);
+    const audio left = run(p, sine(500, amplitude(-20), 1, 0));
+    CHECK(level_at(left, 500, 0.4, 0.9, 1) > -28 && level_at(left, 500, 0.4, 0.9, 0) > -20);
+
+    // Loud noise and a full-scale square wave in opposite channels: limited, without wrapping around
+    audio square;
+    for (int i = 0; i < RATE; i++)
+    {
+        square.push_back(i / 40 % 2 == 0 ? 32767 : -32768);
+        square.push_back(i / 40 % 2 == 0 ? -32768 : 32767);
+    }
+    CHECK(peak(run(p, noise(32767, 1)), 0.1) <= 29300 && peak(run(p, square), 0.1) <= 29300);
+
+    // Moving the slider: no clicks, also while the limiter still holds back the loud sound from before. A step in a slow sine shows in the difference between samples
+    const audio tone = sine(400, amplitude(-12), 0.1, -1);
+    audio moved;
+    for (const float width : { 1.0f, 0.5f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f })
+    {
+        wide.width = width;
+        p.set_preset(wide);
+        append(moved, run(p, tone));
+    }
+    int step = 0;
+    for (size_t i = (size_t)(RATE * 0.05) * 2; i + 2 < moved.size(); i += 2)
+        step = std::max(step, std::abs(moved[i + 2] - moved[i]));
+    CHECK_NEAR(step, amplitude(-12) * std::pow(10.0, expected_width(400, 1, RATE) / 20) * 2 * PI * 400 / RATE, 60);
+
+    // Switched off, it fades out and then leaves everything as it is, also in Flat
+    CHECK(p.is_bypassed());
+    const audio any = noise(20000, 0.1);
+    CHECK(run(p, any) == any);
+
+    // Silence stays silent
+    wide.width = 1;
+    p.set_preset(wide);
+    run(p, noise(20000, 0.2));
+    const std::vector<int32_t> quiet = run(p, std::vector<int32_t>(RATE * 2));
+    CHECK(std::all_of(quiet.end() - 2000, quiet.end(), [](int32_t s) { return std::abs(s) < 256; })); // -108 dB
+}
+
+static void test_raising_a_band_keeps_the_rest()
+{
+    CHECK(dsp::output_gain_q15(1, 0) == 32768 && dsp::output_gain_q15(0.25f, 0) == 8192 && dsp::output_gain_q15(0, -12) == 0);
+    CHECK(dsp::output_gain_q15(1, -12) == 32768 && dsp::output_gain_q15(0.25f, 6) == 8192); // Never above 1, and only back up
+
+    // Bass raised by 12 dB, with room made for it, at -24 dB volume: 2 kHz stays, the bass gets louder, loud bass isn't cut off
+    const dsp::preset bass = eq({ { dsp::band_type::low_shelf, 110, 12, 0.7f } }, -12);
+    const float volume = std::pow(10.0f, -24 / 20.0f);
+    const auto output = [&](const dsp::preset& preset, double frequency, double level) {
+        dsp::processor p;
+        p.set_preset(preset);
+        const audio in = sine(frequency, amplitude(level), 1);
+        std::vector<int32_t> samples(in.size());
+        dsp::from_16_bit(in.data(), samples.data(), in.size());
+        samples = run(p, samples);
+        dsp::to_32_bit(samples.data(), samples.size(), dsp::output_gain_q15(volume, preset.preamp_db));
+        audio out(samples.size());
+        std::transform(samples.begin(), samples.end(), out.begin(), [](int32_t s) { return (int16_t)(s >> 16); });
+        return level_at(out, frequency, 0.4, 0.9);
+    };
+    CHECK_NEAR(output(eq({ }), 2000, -10), -34, 0.1);
+    CHECK_NEAR(output(bass, 2000, -10), -34, 0.1);
+    CHECK_NEAR(output(bass, 30, -10), -22, 0.3);
+    CHECK_NEAR(output(bass, 30, 0), -12, 1.1); // The limiter's 1 dB
+}
+
 int main()
 {
     test_formats();
@@ -486,6 +585,8 @@ int main()
     test_leveller_keeps_stereo_balance();
     test_leveller_timing();
     test_gain_changes_are_smooth();
+    test_width();
+    test_raising_a_band_keeps_the_rest();
 
     std::printf("dsp: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

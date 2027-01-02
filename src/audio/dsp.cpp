@@ -34,6 +34,14 @@ namespace dsp
         constexpr double CEILING_DB = -1;    // Limiter
         constexpr double GATE_FADE_DB = 10;
 
+        // The way from a speaker to the ear on the other side, for speakers about 30 degrees to the left and right. The
+        // low-pass, which stands for the head, delays by another 0.05 ms
+        constexpr double WIDTH_DELAY_S = 0.00019;
+        constexpr double WIDTH_LOW_PASS_HZ = 3000;
+        constexpr double WIDTH_HIGH_PASS_HZ = 300; // Leaves the bass alone: cancelling it would take a lot of power
+        constexpr double MAX_WIDTH = 0.5;          // Of the sound cancelled. More colours the sound too much
+        constexpr int32_t WIDTH_STEP = 656;        // Per block: 0 to the most in 36 ms
+
         constexpr int32_t log2_from_db(double db)
         {
             return (int32_t)(db * 65536 / DB_PER_OCTAVE);
@@ -41,6 +49,7 @@ namespace dsp
 
         constexpr int32_t CEILING = log2_from_db(CEILING_DB);
         constexpr int32_t GATE_FADE = log2_from_db(GATE_FADE_DB);
+        constexpr int32_t SMALL_GAIN = log2_from_db(0.06);
 
         // log2(1 + i/32) and 2^(i/32) - 1, Q16
         constexpr uint32_t LOG2_TABLE[33] = {
@@ -164,7 +173,9 @@ namespace dsp
     {
         const bool was_bypassed = bypassed_;
         const leveller_settings& l = preset_.leveller;
-        bypassed_ = preset_.num_bands == 0 && preset_.preamp_db == 0 && !l.enabled;
+        flat_ = preset_.num_bands == 0 && preset_.preamp_db == 0 && !l.enabled;
+        width_target_ = (int32_t)std::lround(65536 * MAX_WIDTH * std::clamp<double>(preset_.width, 0, 1));
+        bypassed_ = flat_ && width_target_ == 0 && width_ == 0;
         if (bypassed_)
             return;
 
@@ -189,6 +200,11 @@ namespace dsp
                 svf_states_[0][i] = svf_states_[1][i] = { };
             }
         }
+
+        const auto one_pole = [this](double frequency) { return (int32_t)std::lround(32768 * (1 - std::exp(-2 * PI * frequency / sample_rate_))); };
+        width_low_pass_ = one_pole(WIDTH_LOW_PASS_HZ);
+        width_high_pass_ = one_pole(WIDTH_HIGH_PASS_HZ);
+        width_delay_ = std::clamp<size_t>((size_t)std::lround(sample_rate_ * WIDTH_DELAY_S), 1, WIDTH_BUFFER - 1);
 
         const double block_ms = 1000.0 * BLOCK_FRAMES / sample_rate_;
         threshold_ = log2_from_db(l.threshold_db);
@@ -381,6 +397,12 @@ namespace dsp
         }
     }
 
+    int32_t output_gain_q15(float volume, float preamp_db)
+    {
+        const float gain = volume * std::pow(10.0f, std::max(-preamp_db, 0.0f) / 20);
+        return (int32_t)std::lround(32768 * std::clamp(gain, 0.0f, 1.0f));
+    }
+
     void DSP_IN_RAM(processor::run_peak)(const svf_coefficients& c, svf_state& s, int32_t* samples, size_t count)
     {
         const int32_t damping = c.damping, band = c.band, low = c.low, mix = c.mix_band;
@@ -465,6 +487,42 @@ namespace dsp
         s = { x1, x2, y1, y2, error };
     }
 
+    // Each ear also hears the speaker on the other side, a little later and duller. That is cancelled by the same sound from
+    // the near speaker, whose own way to the other ear needs cancelling too, and so on: a feedback loop. For the difference
+    // between the channels it comes down to (1 + h) / (1 - h), with h the way to the other ear. What both channels have in
+    // common would need the inverse; leaving it alone instead keeps its sound, and the ratio of the two right.
+    void DSP_IN_RAM(processor::run_width)(size_t count)
+    {
+        const int32_t difference = width_target_ - width_;
+        width_ += std::clamp<int32_t>(difference, -WIDTH_STEP, WIDTH_STEP);
+        if (width_ == 0)
+        {
+            std::fill(std::begin(width_buffer_), std::end(width_buffer_), 0);
+            width_low_ = width_bass_ = 0;
+            return;
+        }
+
+        const int32_t amount = width_ >> 1; // Q15, at most half of it, so that it fits in 16 bits
+        const int32_t low_pass = width_low_pass_, high_pass = width_high_pass_;
+        const size_t delay = width_delay_;
+        size_t position = width_position_;
+        int32_t low = width_low_, bass = width_bass_;
+        for (size_t i = 0; i < count; i++)
+        {
+            const int32_t side = (left_[i] - right_[i]) >> 1;
+            low += multiply(width_buffer_[(position - delay) % WIDTH_BUFFER] - low, low_pass) * 2;
+            bass += multiply(low - bass, high_pass) * 2;
+            const int32_t added = saturate(multiply(low - bass, amount) * 2);
+            width_buffer_[position] = 2 * side + added; // Before and after, together
+            position = (position + 1) % WIDTH_BUFFER;
+            left_[i] = saturate(left_[i] + added);
+            right_[i] = saturate(right_[i] - added);
+        }
+        width_position_ = position;
+        width_low_ = low;
+        width_bass_ = bass;
+    }
+
     // Set gain_log2_ for this block, from its level (leveller) and its peak (limiter)
     void DSP_IN_RAM(processor::update_gain)(const int32_t* left, const int32_t* right, size_t count)
     {
@@ -536,6 +594,9 @@ namespace dsp
                 }
             }
 
+            if (width_target_ != 0 || width_ != 0)
+                run_width(count);
+
             // Move to the new gain over the block. When the limiter lowers it, the whole block needs the lower gain
             update_gain(left_, right_, count);
             const uint32_t target = exp2_q23(gain_log2_);
@@ -557,6 +618,8 @@ namespace dsp
             samples += 2 * count;
             num_frames -= count;
         }
+        // The width may have faded out. The limiter must have let go too, or the volume would jump
+        bypassed_ = flat_ && width_target_ == 0 && width_ == 0 && std::abs(gain_log2_) < SMALL_GAIN;
     }
 
     float processor::gain_db() const

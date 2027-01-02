@@ -30,6 +30,7 @@
 ///   @slider <preset> <slider> <gain>
 ///   @band <preset> <band> <type> <frequency> <gain> <q>    extra filter, added to the sliders. Type: 0 off, 1 peak, 2 low shelf, 3 high shelf, 4 high-pass
 ///   @leveller <preset> <on> <threshold> <ratio> <boost> <gate> <attack ms> <release ms>
+///   @width <preset> <percent>               how far beyond the speakers sounds seem to come from; 0: off
 ///   @name <preset> <name>
 ///   @factory <preset>                       name and equalizer (sliders, filters) back to what it was added as
 ///   @add <built-in> <name>                  add a preset, starting as this built-in one (0: flat)
@@ -135,6 +136,15 @@ namespace settings
     };
     static_assert(sizeof(loudness_data) == 2 + NUM_LOUDNESS * 7);
 
+    /// How wide each preset sounds. Stored separately, so that the presets could keep their format.
+    constexpr uint16_t WIDTHS_VERSION = 1;
+    struct widths_data
+    {
+        uint16_t version;
+        uint8_t percent[MAX_PRESETS]; // 0 for Flat and after the last preset
+    };
+    static_assert(sizeof(widths_data) == 2 + MAX_PRESETS);
+
     /// A paired device
     struct device
     {
@@ -191,6 +201,10 @@ namespace settings
         bool load_loudness(const void* stored, size_t size);
         const loudness_data& saved_loudness() const { return saved_loudness_; }
 
+        /// The presets' widths. Changed and saved with the presets, but stored separately. Load them after the presets.
+        bool load_widths(const void* stored, size_t size);
+        const widths_data& saved_widths() const { return saved_widths_; }
+
         /// Whether the computer can play over USB. Changed at once, without @save, and stored separately.
         bool is_computer_on() const { return computer_on_; }
         void load_computer(bool on) { computer_on_ = on; }
@@ -233,6 +247,8 @@ namespace settings
         enum { unchanged, a_device, no_device } new_preferred_ = unchanged;
         uint8_t new_preferred_address_[6] = { };
         bool computer_on_ = true;
+        widths_data widths_ = { WIDTHS_VERSION, { } };
+        widths_data saved_widths_ = widths_;
         int for_now_ = -1; // Chosen with @use, or -1. Not stored
     };
 }

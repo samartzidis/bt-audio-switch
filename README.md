@@ -124,16 +124,17 @@ Connect the Pico's USB port to the computer and choose **Audio Switch (USB)** as
 
 ## Sound settings
 
-The settings page changes the sound over the Pico's USB port: an equalizer, and a leveller that makes quiet speech louder and loud effects quieter. It needs Chrome or Edge on a computer.
+The settings page changes the sound over the Pico's USB port: an equalizer, a leveller that makes quiet speech louder and loud effects quieter, and a width setting that makes stereo seem wider than the speakers. It needs Chrome or Edge on a computer.
 
-![The settings page with everything opened: devices, presets, equalizer with sliders, frequency bars and extra filters, and leveller](docs/images/settings-page.png)
+![The settings page with everything opened: devices, presets, equalizer with sliders, frequency bars and extra filters, leveller, and width](docs/images/settings-page.png)
 
 1. Connect the Pico's USB port to the computer. A small read-only drive named **AUDIOSWITCH** appears.
 2. Open **audio-switch.html** on that drive, press **Connect** and choose the Audio Switch (it may be listed as "USB Serial Device"). If another browser opens, use "Open with" and choose Chrome or Edge.
 3. Choose a preset to listen to and adjust it. Changes are heard at once.
-4. For the equalizer, use the five sliders. **Extra filters** adds up to four filters with their own frequency and width, for precise changes. The moving bars show the sound as it plays now, after the equalizer and leveller.
-5. In the **Devices** list, choose which preset each device uses when it connects. The preset buttons only change what you hear now, until a device connects or another one plays.
-6. Press **Save** to keep them after a restart. Saving can interrupt the sound briefly.
+4. For the equalizer, use the five sliders. **Extra filters** adds up to four filters with their own frequency and narrowness, for precise changes. The moving bars show the sound as it plays now, after the equalizer and leveller.
+5. **Width** makes sounds seem to come from beyond the speakers. It is made for speakers about as far from each other as from you, and works best when you sit centred between them. Speech in the middle and bass don't change. 0 switches it off; too much can make music sound hollow.
+6. In the **Devices** list, choose which preset each device uses when it connects. The preset buttons only change what you hear now, until a device connects or another one plays.
+7. Press **Save** to keep them after a restart. Saving can interrupt the sound briefly.
 
 It starts with these presets:
 
@@ -161,7 +162,7 @@ Only one program can use the port at a time. If connecting fails, close other pr
 |:---|:---|
 |`src/main.cpp`|Core 0: speaker power, button, LED, USB (settings page, debug console)|
 |`src/bt/`|Core 1: BTstack A2DP sink and AVRCP (`bt.cpp`), BTstack configuration|
-|`src/audio/`|I2S output: PIO program and DMA-driven BTstack audio sink; equalizer, leveller and limiter (`dsp.*`); frequency bars (`spectrum.*`)|
+|`src/audio/`|I2S output: PIO program and DMA-driven BTstack audio sink; equalizer, width, leveller and limiter (`dsp.*`); frequency bars (`spectrum.*`)|
 |`src/settings.*`|Sound settings and the settings page's commands|
 |`src/usb.cpp`, `src/usb_drive.*`|USB: serial port, speaker, and the read-only drive with the settings page|
 |`src/usb_audio.*`|Audio from the computer, between the USB stack and the output|

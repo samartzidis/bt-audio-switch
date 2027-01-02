@@ -210,6 +210,12 @@
         <details><summary>More leveller settings</summary><div class="controls" id="levellermore"></div></details>
       </fieldset>
     </section>
+
+    <section>
+      <h2>Width</h2>
+      <p>Makes stereo sound seem wider than the speakers. It works best when you sit centred between them. Speech in the middle and bass stay as they are.</p>
+      <fieldset id="widthset"><div class="controls" id="width"></div></fieldset>
+    </section>
   </div>
 </main>
 <dialog id="unsaved" aria-labelledby="unsavedtitle">
@@ -398,7 +404,7 @@ function change(command, key) {
 
 async function reload() {
   settings = await send('@get');
-  if (!settings.min_loudness) throw Object.assign(new Error(), { name: 'Firmware' });
+  if (settings.presets[0].width === undefined) throw Object.assign(new Error(), { name: 'Firmware' });
   const status = await send('@status');
   source = status.source || null;
   heard = heardSource(status);
@@ -562,11 +568,12 @@ function showAll() {
   $('add').disabled = settings.presets.length >= settings.max_presets;
   $('add').title = $('add').disabled ? `There can be up to ${settings.max_presets} presets. Remove one first.` : '';
   $('flathint').hidden = editable;
-  $('levellerset').disabled = !editable;
+  $('levellerset').disabled = $('widthset').disabled = !editable;
   $('simple').hidden = $('extra').hidden = !editable;
   showSliders(preset);
   showFilters(preset);
   showLeveller(preset);
+  showWidth(preset);
   showDevices();
   if (document.activeElement !== $('btname')) $('btname').value = settings.bluetooth_name;
 }
@@ -668,7 +675,7 @@ function showSliders(preset) {
     area.setAttribute('d', `M${50 / count} 200L${points.join('L')}L${100 - 50 / count} 200Z`);
     const room = Math.max(0, Math.ceil(highestDb() * 10 - .05));
     $('room').textContent = preset.leveller[0] ? 'The leveller keeps loud sound within limits.'
-      : room ? `Overall level lowered by ${(room / 10).toFixed(1)} dB, so what you raise doesn't distort.` : 'Double-click a slider to set it to 0.';
+      : room ? `At high volume, the overall level is up to ${(room / 10).toFixed(1)} dB lower, so that what you raise doesn't distort.` : 'Double-click a slider to set it to 0.';
     drawCurve();
   };
   box.replaceChildren(picture, ...[['+12', 33], ['0 dB', 126], ['\u221212', 219]].map(([text, top]) => { const e = el('span', { className: 'scale', textContent: text }); e.style.top = top + 'px'; return e; }),
@@ -730,6 +737,11 @@ function showLeveller(preset) {
     slider(4, { label: 'Ignore sound below', min: -960, max: -400, step: 10, scale: 10, unit: 'dB', hint: 'So that hiss is not raised.' }),
     slider(5, { label: 'Turn down within', min: 1, max: 200, unit: 'ms' }),
     slider(6, { label: 'Come back up within', min: 20, max: 3000, step: 10, unit: 'ms', hint: 'Longer is calmer, shorter follows speech faster.' }));
+}
+
+function showWidth(preset) {
+  $('width').replaceChildren(control({ label: 'Width in this preset', min: 0, max: 100, step: 5, unit: '%', value: preset.width, hint: '0 is off. Too much can make music sound hollow.' },
+    v => { preset.width = v; change(`@width ${selected} ${v}`, 'width' + selected); }));
 }
 
 function presetSelect(value, label, onChange) {

@@ -68,7 +68,8 @@ namespace audio_out
         uint8_t g_volume = 127;
         int32_t g_gain_q15 = 32768;        // Of the volume
         float g_loudness = 1;              // Gain of set_loudness()
-        int32_t g_output_gain_q15 = 32768; // Both together, never above 1
+        float g_preamp_db = 0;             // Of the preset
+        int32_t g_output_gain_q15 = 32768; // All together, never above 1
         int16_t g_signal_threshold = 0;
         uint32_t g_last_signal_ms = 0;
         dsp::processor g_dsp;
@@ -78,6 +79,11 @@ namespace audio_out
         {
             uint32_t* frames;
             size_t count;
+        };
+        struct captured
+        {
+            uint32_t sample_rate;
+            float cut_db;
         };
         queue_t g_capture_requests;
         queue_t g_captures_done;
@@ -147,7 +153,7 @@ namespace audio_out
 
         void update_output_gain()
         {
-            g_output_gain_q15 = (int32_t)(g_gain_q15 * g_loudness + 0.5f);
+            g_output_gain_q15 = dsp::output_gain_q15(g_gain_q15 * g_loudness / 32768, g_preamp_db);
         }
 
         // Note when the source's audio, at the current volume, is not silent. Before the equalizer and leveller, whose
@@ -178,7 +184,8 @@ namespace audio_out
             if (g_capture_position >= g_capture.count)
             {
                 g_capture.frames = nullptr;
-                queue_try_add(&g_captures_done, &g_sample_rate); // Never full: at most MAX_CAPTURES are started
+                const captured done = { g_sample_rate, std::max(-g_preamp_db, 0.0f) };
+                queue_try_add(&g_captures_done, &done); // Never full: at most MAX_CAPTURES are started
             }
         }
 
@@ -384,6 +391,8 @@ namespace audio_out
     void set_preset(const dsp::preset& preset)
     {
         g_dsp.set_preset(preset);
+        g_preamp_db = preset.preamp_db;
+        update_output_gain();
     }
 
     float leveller_gain_db()
@@ -394,7 +403,7 @@ namespace audio_out
     void init_capture()
     {
         queue_init(&g_capture_requests, sizeof(capture), MAX_CAPTURES);
-        queue_init(&g_captures_done, sizeof(uint32_t), MAX_CAPTURES);
+        queue_init(&g_captures_done, sizeof(captured), MAX_CAPTURES);
     }
 
     void start_capture(uint32_t* frames, size_t count)
@@ -403,9 +412,14 @@ namespace audio_out
         queue_try_add(&g_capture_requests, &wanted);
     }
 
-    bool capture_done(uint32_t* sample_rate)
+    bool capture_done(uint32_t* sample_rate, float* cut_db)
     {
-        return queue_try_remove(&g_captures_done, sample_rate);
+        captured done;
+        if (!queue_try_remove(&g_captures_done, &done))
+            return false;
+        *sample_rate = done.sample_rate;
+        *cut_db = done.cut_db;
+        return true;
     }
 
     #ifdef USE_DEBUG_CONSOLE

@@ -36,7 +36,7 @@ Output goes to `build/debug` or `build/release`. Release file names include the 
 sh tests/run_tests.sh     # from WSL or Linux, needs g++
 ```
 
-These test `power_ctrl` (when the relay switches), `button` (debounce, short, long and very long press), `audio/dsp` (equalizer response, leveller, limiter), `settings` (commands, saving), `device_names`, `usb_drive` (its contents) and `usb_audio` (buffering, and how fast the computer should send). Keep these modules free of Pico SDK dependencies.
+These test `power_ctrl` (when the relay switches), `button` (debounce, short, long and very long press), `audio/dsp` (equalizer response, width, leveller, limiter), `settings` (commands, saving), `device_names`, `usb_drive` (its contents) and `usb_audio` (buffering, and how fast the computer should send). Keep these modules free of Pico SDK dependencies.
 
 ## Flashing and serial console
 

@@ -57,7 +57,8 @@ namespace audio_out
     /// CAPTURE_STEP. The buffer belongs to core 1 until capture_done(). Captures are done in the order they were started.
     void start_capture(uint32_t* frames, size_t count);
     /// True once for each complete capture. It waits as long as nothing plays.
-    bool capture_done(uint32_t* sample_rate);
+    /// `cut_db` is how much the preset's preamp turned it down, which the volume makes up for (dsp::output_gain_q15()).
+    bool capture_done(uint32_t* sample_rate, float* cut_db);
 
     #ifdef USE_DEBUG_CONSOLE
         /// Time taken to fill output buffers (SBC decoding, resampling, volume), interrupts included.

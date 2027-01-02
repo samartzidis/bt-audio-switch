@@ -39,7 +39,7 @@ using namespace spectrum;
 using bars = std::array<int8_t, NUM_BARS>;
 static constexpr double PI = 3.14159265358979323846;
 
-static bars analysed(const std::function<double(int)>& left, const std::function<double(int)>& right, uint32_t rate = 44100)
+static bars analysed(const std::function<double(int)>& left, const std::function<double(int)>& right, uint32_t rate = 44100, float cut_db = 0)
 {
     static int32_t work[2 * NUM_FRAMES];
     std::fill(std::begin(work), std::end(work), 0x5a5a5a5a); // Left over from before
@@ -47,7 +47,7 @@ static bars analysed(const std::function<double(int)>& left, const std::function
     for (size_t i = 0; i < NUM_FRAMES; i++)
         work[NUM_FRAMES + i] = (int32_t)(sample(left((int)i)) | sample(right((int)i)) << 16);
     bars result;
-    analyse(work, rate, result.data());
+    analyse(work, rate, result.data(), cut_db);
     return result;
 }
 
@@ -149,6 +149,16 @@ static void test_quiet_next_to_loud()
     CHECK_NEAR(analysed(mix, mix)[17], -50, 1.5);
 }
 
+static void test_cut_is_added_back()
+{
+    const bars plain = analysed(sine(1150, -30), silence), raised = analysed(sine(1150, -30), silence, 44100, 12);
+    const size_t bar = highest(plain);
+    CHECK(highest(raised) == bar && raised[bar] == plain[bar] + 12);
+    CHECK(analysed(sine(1150, 0), sine(1150, 0), 44100, 24)[bar] == 24); // Above full scale it doesn't wrap
+    for (const int8_t quiet : analysed(silence, silence, 44100, 24))
+        CHECK(quiet == FLOOR_DB);
+}
+
 int main()
 {
     test_edges_match_the_sliders();
@@ -157,6 +167,7 @@ int main()
     test_channels();
     test_loudest_sound();
     test_quiet_next_to_loud();
+    test_cut_is_added_back();
 
     std::printf("spectrum: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

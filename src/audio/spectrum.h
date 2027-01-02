@@ -20,7 +20,7 @@ namespace spectrum
 
     /// Analyse NUM_FRAMES of audio. `work` has room for 2 * NUM_FRAMES words; the audio is in its second half, one
     /// frame per word (16-bit left, then right), and gets overwritten. The result is the level of each bar in dB, both
-    /// channels together: 0 for a sine wave at full scale in both.
+    /// channels together: 0 for a sine wave at full scale in both. `cut_db` is added: how much the audio was turned down.
     /// Takes a few milliseconds on the RP2040.
-    void analyse(int32_t* work, uint32_t sample_rate, int8_t* bars_db);
+    void analyse(int32_t* work, uint32_t sample_rate, int8_t* bars_db, float cut_db = 0);
 }

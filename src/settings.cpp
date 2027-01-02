@@ -22,6 +22,7 @@ namespace settings
         constexpr range FREQUENCY = { 20, 20000 };
         constexpr range GAIN = { -120, 120 };
         constexpr range Q = { 10, 1000 };
+        constexpr range PERCENT = { 0, 100 };
         constexpr band NO_FILTER = { 0, 1000, 0, 100 };
         constexpr range LEVELLER[7] = { { 0, 1 }, { -600, 0 }, { 10, 200 }, { 0, 180 }, { -960, -200 }, { 1, 200 }, { 20, 3000 } };
 
@@ -231,6 +232,9 @@ namespace settings
         preset* const end = current_.presets + current_.num_presets;
         std::move(current_.presets + index + 1, end, current_.presets + index);
         end[-1] = { };
+        uint8_t* const widths_end = widths_.percent + current_.num_presets;
+        std::move(widths_.percent + index + 1, widths_end, widths_.percent + index);
+        widths_end[-1] = 0;
         current_.num_presets--;
         const auto moved = [index](size_t used) { return used == index ? 0 : used > index ? used - 1 : used; };
         if (for_now_ == (int)index)
@@ -246,7 +250,7 @@ namespace settings
     {
         return memcmp(&current_, &saved_, sizeof(data)) != 0 || // No padding: see the static_assert
                memcmp(bluetooth_name_, saved_bluetooth_name_, sizeof(bluetooth_name_)) != 0 || new_preferred_ != unchanged ||
-               !same_loudness(loudness_, saved_loudness_);
+               !same_loudness(loudness_, saved_loudness_) || memcmp(&widths_, &saved_widths_, sizeof(widths_)) != 0;
     }
 
     bool store::load_bluetooth_name(const char* stored, size_t size)
@@ -269,6 +273,21 @@ namespace settings
             return false;
         loudness_ = d;
         saved_loudness_ = d;
+        return true;
+    }
+
+    bool store::load_widths(const void* stored, size_t size)
+    {
+        widths_data d;
+        if (size != sizeof(d))
+            return false;
+        memcpy(&d, stored, sizeof(d));
+        if (d.version != WIDTHS_VERSION || d.percent[0] != 0 ||
+            !std::all_of(std::begin(d.percent), std::end(d.percent), [](uint8_t percent) { return PERCENT.contains(percent); }))
+            return false;
+        std::fill(d.percent + current_.num_presets, std::end(d.percent), 0);
+        widths_ = d;
+        saved_widths_ = d;
         return true;
     }
 
@@ -387,6 +406,7 @@ namespace settings
             result.preamp_db = -std::ceil(dsp::highest_gain_db(result) * 10 - 0.05f) / 10;
         const int16_t* const l = p.leveller;
         result.leveller = { l[0] != 0, l[1] / 10.0f, l[2] / 10.0f, l[3] / 10.0f, l[4] / 10.0f, (float)l[5], (float)l[6] };
+        result.width = widths_.percent[index] / 100.0f;
         return result;
     }
 
@@ -407,8 +427,8 @@ namespace settings
         for (size_t i = 0; i < current_.num_presets; i++)
         {
             const preset& p = current_.presets[i];
-            w.add("%s{\"name\":\"%s\",\"first_name\":\"%s\",\"built_in\":%d,\"bands\":[", i == 0 ? "" : ",",
-                  p.name, p.first_name, p.built_in);
+            w.add("%s{\"name\":\"%s\",\"first_name\":\"%s\",\"built_in\":%d,\"width\":%d,\"bands\":[", i == 0 ? "" : ",",
+                  p.name, p.first_name, p.built_in, widths_.percent[i]);
             for (size_t j = 0; j < NUM_BANDS; j++)
                 w.add("%s[%d,%d,%d,%d]", j == 0 ? "" : ",", p.bands[j].type, p.bands[j].frequency_hz, p.bands[j].gain, p.bands[j].q);
             w.add("],\"leveller\":[");
@@ -619,6 +639,13 @@ namespace settings
             if (ok)
                 std::copy(std::begin(values), std::end(values), current_.presets[index].leveller);
         }
+        else if (p.word("width"))
+        {
+            long percent;
+            ok = p.number(&index, EDITABLE_PRESET) && p.number(&percent, PERCENT) && p.at_end();
+            if (ok)
+                widths_.percent[index] = (uint8_t)percent;
+        }
         else if (p.word("name"))
         {
             char name[sizeof(preset::name)];
@@ -645,6 +672,7 @@ namespace settings
                  current_.num_presets < MAX_PRESETS;
             if (ok)
             {
+                widths_.percent[current_.num_presets] = copy ? widths_.percent[index] : 0;
                 preset& added = current_.presets[current_.num_presets++];
                 added = copy ? current_.presets[index] : from_factory(factory_[index]);
                 if (!copy)
@@ -669,6 +697,7 @@ namespace settings
                 current_ = saved_;
                 memcpy(bluetooth_name_, saved_bluetooth_name_, sizeof(bluetooth_name_));
                 loudness_ = saved_loudness_;
+                widths_ = saved_widths_;
                 new_preferred_ = unchanged;
             }
         }
@@ -680,6 +709,7 @@ namespace settings
                 saved_ = current_;
                 memcpy(saved_bluetooth_name_, bluetooth_name_, sizeof(bluetooth_name_));
                 saved_loudness_ = loudness_;
+                saved_widths_ = widths_;
                 if (new_preferred_ == no_device)
                     r.action = result::prefer_none;
                 else if (new_preferred_ == a_device && find_paired(status, new_preferred_address_) != nullptr) // Still paired

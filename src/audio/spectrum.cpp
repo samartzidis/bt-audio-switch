@@ -99,7 +99,7 @@ namespace spectrum
         }
     }
 
-    void analyse(int32_t* work, uint32_t sample_rate, int8_t* bars_db)
+    void analyse(int32_t* work, uint32_t sample_rate, int8_t* bars_db, float cut_db)
     {
         if (g_sine[N / 4] == 0)
             make_sine_table();
@@ -124,7 +124,7 @@ namespace spectrum
                 sum += ((uint64_t)power(work, bin) + power(work, N - bin)) * part;
             }
             if (sum != 0)
-                bars_db[bar] = (int8_t)std::lround(std::clamp<float>(10 * std::log10((float)sum) - full_scale_db, FLOOR_DB, 6));
+                bars_db[bar] = (int8_t)std::lround(std::clamp<float>(10 * std::log10((float)sum) - full_scale_db + cut_db, FLOOR_DB, 40));
         }
     }
 }

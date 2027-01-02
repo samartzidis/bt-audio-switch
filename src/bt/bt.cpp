@@ -116,6 +116,7 @@ namespace bt
         constexpr uint32_t LOCAL_NAME_TAG = ((uint32_t)'A' << 24) | ('L' << 16) | ('N' << 8) | 'M'; // Our own name, if changed
         constexpr uint32_t NO_SPEAKER_TAG = ((uint32_t)'A' << 24) | ('U' << 16) | ('S' << 8) | 'B'; // Only there when the USB speaker is switched off
         constexpr uint32_t LOUDNESS_TAG = ((uint32_t)'A' << 24) | ('L' << 16) | ('D' << 8) | 'N'; // How much sources are turned down
+        constexpr uint32_t WIDTHS_TAG = ((uint32_t)'A' << 24) | ('W' << 16) | ('I' << 8) | 'D'; // How wide the presets sound
         constexpr uint32_t NAME_REQUEST_DELAY_MS = 3000;      // After a source connected, when the connection has settled
         // How long a device may take to answer when we connect to it, in units of 0.625 ms: 5.12 s, the Bluetooth default.
         // BTstack's is 15 s, and a device asked for on the settings page may have to wait for the preferred one's attempt
@@ -263,7 +264,8 @@ namespace bt
         // g_settings_replies holds an entry
         static_assert(sizeof(SOUND_PRESETS) / sizeof(SOUND_PRESETS[0]) == settings::NUM_BUILT_IN);
         // Flash bank of 4 KB: the settings twice while they are being replaced, the names and 16 link keys of 36 bytes
-        static_assert(2 * sizeof(settings::data) + 2 * sizeof(settings::loudness_data) + sizeof(device_names::data) + NVM_NUM_LINK_KEYS * 36 + 200 <= 4096);
+        static_assert(2 * sizeof(settings::data) + 2 * sizeof(settings::loudness_data) + 2 * sizeof(settings::widths_data) +
+                      sizeof(device_names::data) + NVM_NUM_LINK_KEYS * 36 + 200 <= 4096);
         settings::store g_settings(SOUND_PRESETS);
         queue_t g_settings_lines;   // core 0 -> core 1
         queue_t g_settings_replies; // core 1 -> core 0
@@ -495,8 +497,30 @@ namespace bt
             void* context;
             static settings::data stored; // Not on the stack, which is small
             const int size = get_tlv(&tlv, &context) ? tlv->get_tag(context, SETTINGS_TAG, (uint8_t*)&stored, sizeof(stored)) : 0;
-            if (size > 0 && !g_settings.load(&stored, (size_t)size))
+            if (size <= 0)
+                return;
+            if (!g_settings.load(&stored, (size_t)size))
+            {
                 dbg_print("bt: stored sound settings not usable, using the built-in ones\n");
+                return; // The widths belong to them
+            }
+            settings::widths_data widths;
+            const int widths_size = tlv->get_tag(context, WIDTHS_TAG, (uint8_t*)&widths, sizeof(widths));
+            if (widths_size > 0 && !g_settings.load_widths(&widths, (size_t)widths_size))
+                dbg_print("bt: stored widths not usable\n");
+        }
+
+        // Only if it has changed: most saves don't change it. `stored`: what counts as stored when nothing is. T without padding
+        template <typename T>
+        void save_if_changed(uint32_t tag, const T& wanted, T stored)
+        {
+            const btstack_tlv_t* tlv;
+            void* context;
+            if (!get_tlv(&tlv, &context))
+                return;
+            tlv->get_tag(context, tag, (uint8_t*)&stored, sizeof(stored));
+            if (memcmp(&stored, &wanted, sizeof(stored)) != 0 && tlv->store_tag(context, tag, (const uint8_t*)&wanted, sizeof(wanted)) != 0)
+                dbg_print("bt: saving settings failed\n");
         }
 
         void save_settings()
@@ -506,6 +530,7 @@ namespace bt
             if (!get_tlv(&tlv, &context) ||
                 tlv->store_tag(context, SETTINGS_TAG, (const uint8_t*)&g_settings.saved(), sizeof(settings::data)) != 0)
                 dbg_print("bt: saving the sound settings failed\n");
+            save_if_changed(WIDTHS_TAG, g_settings.saved_widths(), { settings::WIDTHS_VERSION, { } });
         }
 
         void load_loudness()
@@ -518,18 +543,9 @@ namespace bt
                 dbg_print("bt: stored loudness not usable\n");
         }
 
-        // Only if it has changed: most saves don't change it
         void save_loudness()
         {
-            const btstack_tlv_t* tlv;
-            void* context;
-            if (!get_tlv(&tlv, &context))
-                return;
-            settings::loudness_data stored = { settings::LOUDNESS_VERSION, { } }; // None, if there is nothing stored
-            tlv->get_tag(context, LOUDNESS_TAG, (uint8_t*)&stored, sizeof(stored));
-            if (memcmp(&stored, &g_settings.saved_loudness(), sizeof(stored)) != 0 && // No padding: see its static_assert
-                tlv->store_tag(context, LOUDNESS_TAG, (const uint8_t*)&g_settings.saved_loudness(), sizeof(stored)) != 0)
-                dbg_print("bt: saving the loudness failed\n");
+            save_if_changed(LOUDNESS_TAG, g_settings.saved_loudness(), { settings::LOUDNESS_VERSION, { } });
         }
 
         void load_usb_speaker()

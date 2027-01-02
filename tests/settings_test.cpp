@@ -509,6 +509,44 @@ static void test_computer()
     CHECK(contains(send(s, "@get"), ROW + "0,\"loudness\":0,"));
 }
 
+static void test_width()
+{
+    settings::store s(SOUND_PRESETS);
+    CHECK(s.sound(1).width == 0 && contains(send(s, "@get"), "\"built_in\":1,\"width\":0,\"bands\""));
+
+    // Heard at once; undone and saved like the other settings, and the stored presets aren't touched. Flat stays flat
+    CHECK(ok(send(s, "@width 1 40")) && g_result.sound_changed && !g_result.save && s.is_dirty());
+    CHECK(s.sound(1).width == 0.4f && s.sound(2).width == 0 && contains(send(s, "@get"), "\"built_in\":1,\"width\":40,\"bands\""));
+    CHECK(std::memcmp(&s.current(), &s.saved(), sizeof(settings::data)) == 0);
+    for (const char* bad : { "@width 0 40", "@width 1", "@width 1 101", "@width 1 -1", "@width 1 1 1", "@width 4 1", "@width" })
+        CHECK(!ok(send(s, bad)));
+    CHECK(ok(send(s, "@undo")) && s.sound(1).width == 0 && !s.is_dirty());
+    CHECK(ok(send(s, "@width 1 40")) && ok(send(s, "@width 3 100")) && s.saved_widths().percent[1] == 0);
+    CHECK(ok(send(s, "@save")) && g_result.save && !s.is_dirty() && s.saved_widths().percent[1] == 40 && s.saved_widths().percent[3] == 100);
+
+    settings::store restarted(SOUND_PRESETS);
+    settings::widths_data stored = s.saved_widths();
+    CHECK(restarted.load(&s.saved(), sizeof(settings::data)) && !restarted.load_widths(&stored, sizeof(stored) - 1));
+    CHECK(restarted.load_widths(&stored, sizeof(stored)) && restarted.sound(1).width == 0.4f && restarted.sound(3).width == 1 && !restarted.is_dirty());
+    stored.percent[7] = 50; // There is no such preset: one that is added later starts at 0
+    CHECK(restarted.load_widths(&stored, sizeof(stored)) && restarted.saved_widths().percent[7] == 0);
+    stored.percent[7] = 101;
+    CHECK(!restarted.load_widths(&stored, sizeof(stored)));
+    stored = s.saved_widths();
+    stored.percent[0] = 1;
+    CHECK(!restarted.load_widths(&stored, sizeof(stored)));
+    stored = s.saved_widths();
+    stored.version++;
+    CHECK(!restarted.load_widths(&stored, sizeof(stored)) && restarted.sound(1).width == 0.4f);
+
+    // It stays with its preset when others are added and removed. A copy has it too; Defaults is for the equalizer only
+    CHECK(ok(send(s, "@copy 1 Copy")) && s.sound(4).width == 0.4f && ok(send(s, "@add 3 New")) && s.sound(5).width == 0);
+    CHECK(ok(send(s, "@factory 1")) && s.sound(1).width == 0.4f);
+    CHECK(ok(send(s, "@remove 2")) && s.sound(1).width == 0.4f && s.sound(2).width == 1 && s.sound(3).width == 0.4f && s.sound(4).width == 0);
+    CHECK(ok(send(s, "@remove 3")) && ok(send(s, "@remove 3")) && ok(send(s, "@add 1 Again")) && s.sound(3).width == 0);
+    CHECK(ok(send(s, "@undo")) && s.sound(2).width == 0 && s.sound(3).width == 1 && !s.is_dirty());
+}
+
 static void test_replies()
 {
     settings::store s(SOUND_PRESETS);
@@ -572,6 +610,7 @@ int main()
     test_bluetooth_name();
     test_loudness();
     test_computer();
+    test_width();
     test_replies();
 
     std::printf("settings: %d checks, %d failures\n", g_checks, g_failures);

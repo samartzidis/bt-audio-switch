@@ -302,7 +302,8 @@ static void spectrum_task(uint32_t now)
 {
     static_assert(SPECTRUM_BLOCK % audio_out::CAPTURE_STEP == 0 && audio_out::MAX_CAPTURES == NUM_SPECTRUM_BLOCKS - 1);
     uint32_t sample_rate;
-    if (g_spectrum_lent > 0 && audio_out::capture_done(&sample_rate))
+    float cut_db;
+    if (g_spectrum_lent > 0 && audio_out::capture_done(&sample_rate, &cut_db))
     {
         const size_t newest = (g_spectrum_next + NUM_SPECTRUM_BLOCKS - g_spectrum_lent) % NUM_SPECTRUM_BLOCKS;
         const size_t previous = (newest + NUM_SPECTRUM_BLOCKS - 1) % NUM_SPECTRUM_BLOCKS;
@@ -311,7 +312,7 @@ static void spectrum_task(uint32_t now)
         {
             memcpy(g_spectrum_work + spectrum::NUM_FRAMES, g_spectrum_blocks[previous], sizeof(g_spectrum_blocks[previous]));
             memcpy(g_spectrum_work + spectrum::NUM_FRAMES + SPECTRUM_BLOCK, g_spectrum_blocks[newest], sizeof(g_spectrum_blocks[newest]));
-            spectrum::analyse(g_spectrum_work, sample_rate, g_spectrum_db);
+            spectrum::analyse(g_spectrum_work, sample_rate, g_spectrum_db, cut_db);
             g_spectrum_valid = true;
         }
         g_spectrum_ms = now;
