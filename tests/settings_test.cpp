@@ -355,6 +355,11 @@ static void test_paired_devices()
     CHECK(!g_result.save && !g_result.sound_changed && !s.is_dirty());
     status.connecting = ECHO;
     CHECK(contains(send(s, "@status", status), "\"source\":\"\",\"connecting\":\"AC:41:6A:FA:89:03\""));
+    status.connecting = nullptr;
+    status.failure = 0x04;
+    status.links = 1;
+    status.max_links = 2;
+    CHECK(contains(send(s, "@status", status), "\"failure\":4,\"links\":1,\"max_links\":2,"));
     CHECK(!ok(send(s, "@connect 01:02:03:04:05:06", status)));
     CHECK(ok(send(s, "@disconnect", PC_PLAYING)) && g_result.action == settings::result::disconnect && !g_result.sound_changed);
     CHECK(ok(send(s, "@prefer none", status)) && g_result.action == settings::result::none && s.is_dirty());
@@ -551,7 +556,7 @@ static void test_replies()
 {
     settings::store s(SOUND_PRESETS);
     CHECK(send(s, "@status", PC_PLAYING) == "@{\"t\":\"status\",\"version\":\"1.0\",\"source\":\"40:D1:33:0C:36:AD\",\"connecting\":\"\",\"playing\":true,\"usb\":false,"
-                                            "\"volume\":100,\"gain\":-33,\"load\":62,\"preset\":0,\"devices\":0,\"dirty\":false}");
+                                            "\"volume\":100,\"gain\":-33,\"load\":62,\"preset\":0,\"devices\":0,\"failure\":0,\"links\":0,\"max_links\":0,\"dirty\":false}");
     CHECK(contains(send(s, "@status"), "\"source\":\"\""));
 
     // The leveller's built-in values are sent along, also when it has been changed

@@ -501,9 +501,11 @@ namespace settings
                 w.add("\",\"connecting\":\"");
                 if (status.connecting != nullptr)
                     w.add_address(status.connecting);
-                w.add("\",\"playing\":%s,\"usb\":%s,\"volume\":%u,\"gain\":%d,\"load\":%d,\"preset\":%u,\"devices\":%u,\"dirty\":%s}",
+                w.add("\",\"playing\":%s,\"usb\":%s,\"volume\":%u,\"gain\":%d,\"load\":%d,\"preset\":%u,\"devices\":%u,"
+                      "\"failure\":%u,\"links\":%u,\"max_links\":%u,\"dirty\":%s}",
                       status.playing ? "true" : "false", status.usb ? "true" : "false", status.volume, status.gain, status.load,
-                      (unsigned)active_preset(heard_source(status)), status.devices_revision, is_dirty() ? "true" : "false");
+                      (unsigned)active_preset(heard_source(status)), status.devices_revision, status.failure,
+                      status.links, status.max_links, is_dirty() ? "true" : "false");
                 return r;
             }
         }

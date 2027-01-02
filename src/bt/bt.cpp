@@ -229,6 +229,7 @@ namespace bt
         bd_addr_t g_wanted_addr;
         bool g_wanted = false;
         bool g_wanted_started = false;            // g_outgoing_cid is this attempt
+        uint8_t g_wanted_failure = ERROR_CODE_SUCCESS; // Why the last one failed
 
         uint16_t g_outgoing_cid = 0;              // Our connection attempt in progress
         int g_acl_count = 0;                      // Baseband links up, also those without A2DP (yet, or any more)
@@ -667,6 +668,7 @@ namespace bt
                 return; // One at a time
             bd_addr_copy(g_wanted_addr, address);
             g_wanted = true;
+            g_wanted_failure = ERROR_CODE_SUCCESS;
         }
 
         // Called often: starts the attempt when none to the preferred device is in progress any more. The connected
@@ -680,15 +682,27 @@ namespace bt
                 g_wanted = false; // It is connected already
                 return;
             }
+            // Without a free link, SIGNALING_CONNECTION_ESTABLISHED reports the failure before this returns
+            g_wanted_started = true;
             const uint8_t status = a2dp_sink_establish_stream(g_wanted_addr, &g_outgoing_cid);
             dbg_print("bt: connecting to %s, as asked, status 0x%02x\n", bd_addr_to_str(g_wanted_addr), status);
             if (status == ERROR_CODE_SUCCESS)
-            {
-                g_wanted_started = true;
                 return;
-            }
-            g_wanted = false;
+            if (g_wanted) // Not reported
+                g_wanted_failure = status;
+            g_wanted = g_wanted_started = false;
             g_outgoing_cid = 0;
+        }
+
+        // Also those without A2DP, and those still being set up: BTstack refuses a new one when all are in use
+        unsigned links_in_use()
+        {
+            btstack_linked_list_iterator_t it;
+            hci_connections_get_iterator(&it);
+            unsigned count = 0;
+            for (; btstack_linked_list_iterator_has_next(&it); btstack_linked_list_iterator_next(&it))
+                count++;
+            return count;
         }
 
         void switch_usb_speaker();
@@ -703,7 +717,8 @@ namespace bt
                                              g_usb_heard ? usb_audio::input.volume() : g_source_volume,
                                              (int)(audio_out::leveller_gain_db() * 10), (int)(cpu_load::recent_pm() / 10),
                                              VERSION_STRING, g_devices, list_paired_devices(),
-                                             g_wanted ? g_wanted_addr : nullptr, g_devices_revision, BT_DEVICE_NAME, g_usb_heard };
+                                             g_wanted ? g_wanted_addr : nullptr, g_devices_revision, BT_DEVICE_NAME, g_usb_heard,
+                                             g_wanted_failure, links_in_use(), MAX_NR_HCI_CONNECTIONS };
             const settings::result result = g_settings.handle(line, status, g_settings_reply, sizeof(g_settings_reply));
             if (result.sound_changed)
                 apply_sound_preset();
@@ -1293,7 +1308,10 @@ namespace bt
                     if (status != ERROR_CODE_SUCCESS)
                     {
                         if (wanted)
+                        {
+                            g_wanted_failure = status;
                             dbg_print("bt: connecting to %s failed, status 0x%02x\n", bd_addr_to_str(incoming.addr), status);
+                        }
                         else if (incoming.outgoing)
                             dbg_print("bt: preferred device not reachable (status 0x%02x), next try in %lu s\n", status,
                                       (unsigned long)(RECONNECT_INTERVAL_MS / 1000));

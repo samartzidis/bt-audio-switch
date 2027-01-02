@@ -169,6 +169,7 @@
       <dl id="now">
         <div><dt>Volume</dt><dd id="volume"></dd></div>
         <div><dt id="gainlabel"></dt><dd id="leveled"><span id="gain"></span><span id="gainbox" hidden><span id="gaingraph"></span><span id="gainends"><span>louder</span><span>quieter</span></span></span></dd></div>
+        <div><dt>Bluetooth links</dt><dd id="links"></dd></div>
         <div id="loadbox"><dt>Processor load</dt><dd id="load"></dd></div>
       </dl>
       <p id="presetlabel">Preset you hear and adjust now</p>
@@ -415,6 +416,19 @@ async function reload() {
   showAll();
 }
 
+// By BTstack status code (bluetooth.h)
+function connectFailure(name, { failure, max_links }) {
+  const is = (...codes) => codes.includes(failure);
+  const why = is(0x04) ? `${name} did not answer. Check that it is switched on and near enough, then try again.`
+    : is(0x05, 0x06, 0x0e, 0x18, 0x63, 0x66) ? `${name} refused the connection because of its pairing. Remove it here and remove the Audio Switch on the device, then pair them again.`
+    : is(0x0d, 0x0f, 0x65, 0x67) ? `${name} refused the connection. It may be busy with another device.`
+    : is(0x09, 0x56) ? `${name} did not connect: all ${max_links} Bluetooth links are in use. Switch off Bluetooth on a device you are not using, then try again.`
+    : is(0x08, 0x10, 0x13, 0x22, 0x69, 0x6a) ? `${name} answered, but the connection broke off. Try again.`
+    : is(0x82) ? `${name} does not offer to play sound over Bluetooth.`
+    : `${name} did not connect. Check that it is switched on, near enough and still paired with the Audio Switch.`;
+  return why + (failure ? ` (Code ${failure.toString(16).padStart(2, '0')})` : '');
+}
+
 async function poll() {
   while (port) {
     try {
@@ -425,7 +439,7 @@ async function poll() {
       const changed = (status.source || null) !== source || heardSource(status) !== heard || (status.preset !== selected && !queue.length);
       connecting = status.connecting;
       if (attempt && !connecting && status.source !== attempt)
-        showMessage(`${deviceName(attempt)} did not connect. Check that it is switched on, near enough and still paired with the Audio Switch.`);
+        showMessage(connectFailure(deviceName(attempt, true), status));
       if (changed) await reload();
       else if (attempt !== connecting) { showDevices(); showStatus(status); }
       else if (status.devices !== revision) { revision = status.devices; await refreshDevices(); } // Paired, named or removed
@@ -515,6 +529,7 @@ function showStatus(s) {
   $('volume').textContent = Math.round(s.volume / 127 * 100) + '%';
   $('gain').textContent = s.playing && settings.presets[s.preset]?.leveller[0] ? db(s.gain) : 'Off';
   showGainGraph(s);
+  $('links').textContent = `${s.links} of ${s.max_links} in use`;
   $('loadbox').hidden = s.load < 0;
   const high = s.load >= ($('load').className ? 75 : 80); // Doesn't flicker around the limit
   $('load').className = high ? 'high' : '';

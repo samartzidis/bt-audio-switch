@@ -168,6 +168,9 @@ namespace settings
         unsigned devices_revision = 0;   // Changes with the paired devices, their names and the preferred one
         const char* built_in_name = "";  // Bluetooth name of the Audio Switch, unless it is changed
         bool usb = false;                // The computer is heard over USB, or was last, and not `source`
+        uint8_t failure = 0;             // Why the last @connect failed (a BTstack status code), or 0
+        unsigned links = 0;              // Bluetooth links in use, also half open ones, out of `max_links`
+        unsigned max_links = 0;
     };
 
     struct result
