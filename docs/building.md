@@ -30,6 +30,8 @@ cmake --preset release ; cmake --build --preset release
 
 Output goes to `build/debug` or `build/release`. Release file names include the version, e.g. `audio-switch.0.1.<N>+release.<sha>.uf2`. The major and minor version are in `version.cmake`. `<N>` is the git commit count, or 0 before the first commit. In VS Code, CMake Tools picks up the presets.
 
+Pins and the values you may want to change (switch-off delay, silence threshold, default volume, built-in presets) are in `src/board.h`.
+
 ## Host tests
 
 ```sh

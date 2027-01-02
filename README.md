@@ -4,7 +4,7 @@
 
 Raspberry Pi Pico W firmware that turns a pair of powered monitors (e.g. M-Audio BX5) into a multi-device switching Bluetooth speaker, which also switches the speakers on and off.
 
-![An Echo Dot streams music over Bluetooth to the audio-switch, and a computer plays through it over USB. It switches the monitors' mains power on with sound and off after 5 minutes of silence, and sends the audio to them over a cable](docs/images/system-overview.svg)
+![An Echo Dot or a phone streams music over Bluetooth to the audio-switch, and a computer plays through it over USB and shows its settings page. The audio-switch switches between them automatically, turns the monitors' mains power on with sound and off after 5 minutes of silence, and sends the audio to them over a cable](docs/images/system-overview.svg)
 
 - **Bluetooth audio sink.** An Echo Dot, phone or computer connects over Bluetooth (A2DP, SBC codec, up to 328 kbit/s at 44.1 kHz) and plays audio. The Pico decodes it and sends it over I2S to a PCM5102A DAC, whose line output feeds the monitors.
 - **USB speaker.** A computer connected to the Pico's USB port can also play through it, in 16 or 24 bit at 44.1 or 48 kHz, with no driver to install. It is heard while no Bluetooth source plays: one that starts takes over, and the computer comes back when it pauses or disconnects.
@@ -14,9 +14,9 @@ Raspberry Pi Pico W firmware that turns a pair of powered monitors (e.g. M-Audio
 - **Pairing.** The Pico is discoverable only while nothing is paired (first setup) or for 2 minutes after a click of its button. At any other time it refuses new devices. Devices that have paired once connect directly at any time, without it being discoverable.
 - **Button.** The Pico's own BOOTSEL button (or an optional push button on GP14). A single click opens the 2-minute pairing window, also while something plays. A long press (3 s) disconnects the current source; the LED then flickers fast while the button stays held. Held on to 10 s, it forgets all pairings, and the LED flickers much faster until the button is released; the Pico is then discoverable for setup again.
 - **LED.** Double blink: discoverable. Fast flashing: playing, from Bluetooth or USB. Steady: connected, nothing playing. Short blink every 2 s: waiting for a paired source.
-- **Volume.** Sources that support AVRCP absolute volume control it; it is applied digitally before the DAC. Sources that don't, such as an Echo Dot, adjust their own audio and are played at full scale. Each device gets its last volume back when it returns, until the Pico restarts; a device it does not know yet starts at 25 %, unless it sets a volume itself. A computer on USB uses its own volume control and mute. A device that is louder than the others can be turned down on the settings page. With `FIXED_FULL_VOLUME = true` in `src/board.h` it is ignored and the output always plays at full scale, for setting the level on the monitors' own knobs (never use that with headphones).
+- **Volume.** Sources that support AVRCP absolute volume control it; it is applied digitally before the DAC. Sources that don't, such as an Echo Dot, adjust their own audio and are played at full scale. Each device gets its last volume back when it returns, until the Pico restarts; a device it does not know yet starts at 25 %, unless it sets a volume itself. A computer on USB uses its own volume control and mute. A device that is louder than the others can be turned down on the settings page.
 
-Built on the Pico SDK 2.3.1 and its BTstack, with no Arduino layer. The firmware is in C\+\+.
+The firmware is written in C\+\+ with the Raspberry Pi Pico SDK 2.3.1 and BTstack, its Bluetooth library.
 
 ## The finished build
 
@@ -32,16 +32,39 @@ Inside, from left: the relay module (mains on its screw terminals: live through 
 
 ![Inside the box: relay compartment, PCM5102A DAC and Pico W](docs/images/finished-inside.jpg)
 
+## How it works
+
+Studio monitors sound great, but many have no Bluetooth, and they are easily left on all day. This box fixes both. One Pico W receives the music, improves the sound, and switches the speakers' mains power.
+
+**Split across two cores.** One core of the RP2040 runs Bluetooth, decodes the music and processes the sound. The other looks after USB, the relay, the button and the moving frequency bars on the settings page.
+
+**Clock drift.** The source and the DAC run from separate crystals, so their sample rates always differ slightly, and a buffer between them would eventually overflow or run empty. Over Bluetooth, the Pico resamples the audio by a tiny, varying amount, depending on how full the buffer is. Over USB, it is an asynchronous USB Audio Class 2 device: a feedback endpoint tells the computer how many samples to send, so no resampling is needed.
+
+**Fixed-point sound processing.** The RP2040 has no floating-point hardware. C\+\+ floats still work, but in software, and that is too slow for an equalizer that has to handle every sample on top of Bluetooth. So floating point is only used to work out the filters when a setting changes, and the sound itself runs through fixed-point maths. Samples keep more than 24 bits on the way through and are rounded once, for the DAC.
+
+**Silence detection.** Some sources keep a stream open and send silence, so "connected" doesn't mean "playing". The relay switches on when a stream starts or sound is heard, and off after 5 minutes without sound. The level is measured before the equalizer and leveller, so that boosted hiss can't keep the speakers on.
+
+**Self-hosted settings page.** Plugged into a computer, the Pico shows up as a small read-only drive with a single HTML file on it. That page talks back to the Pico over Web Serial. There is nothing to install, and it works without an internet connection.
+
+**BOOTSEL as the user button.** The Pico's BOOTSEL button doubles as the user button. It shares a pin with the flash chip that holds the program, so reading it means cutting off the flash for some tens of microseconds, while the code runs from RAM and the other core waits.
+
+### What went wrong
+
+- **DMA read during a flash write.** When nothing plays, the Pico still sends silence, because stopping the DAC's clock can cause an audible pop in the speakers. The buffer of silence was first stored in flash, and the DMA reads it continuously. Pairing a device writes to flash, and a DMA read at that moment hung the whole chip. The buffer is now in RAM.
+- **Missing delay report on Windows.** Windows dropped the Bluetooth connection unless the Pico reported its audio delay before the stream opened.
+- **USB disconnect during playback.** Switching off the USB speaker during playback could hang the board, because an audio packet was still on its way when the connection was dropped. The firmware now waits for the last one before it disconnects.
+
 ## Main Components
 
 - PCM5102A digital-to-analog converter module (e.g. [Amazon UK](https://www.amazon.co.uk/dp/B07PMGGMJF))
 - Raspberry Pi Pico W board (headerless)
 - Arduino 10 A AC relay module, 1-channel with a 5 V coil (e.g. [Amazon UK](https://www.amazon.co.uk/dp/B07CNR7K9B) or [eBay UK](https://www.ebay.co.uk/itm/198824068357))
+- 3D-printed box: [models/enclosure-to-print.stl](models/enclosure-to-print.stl)
 - 2 mm self-tapping screws of various lengths
 
 Also needed:
 
-- **Speaker cable:** 3.5 mm stereo (TRS) plug to two 1/4" mono (TS) plugs, one into each BX5's TRS input. Don't use a 3.5 mm to single 1/4" stereo cable: a monitor would treat the two channels as one balanced signal.
+- **Speaker cable:** 3.5 mm stereo plug to two 1/4" mono plugs, one for each monitor.
 - **Mains side:** a lead with a plug for mains in and a socket for the speakers (as in the photos), or a panel-mount IEC inlet with a fuse holder and a panel-mount socket. Mains-rated wire (≥ 0.75 mm², preferably 1 mm²) and ferrules for any joints inside the box.
 - **Pico power:** a 5 V USB supply, and a micro-USB data cable for flashing.
 - **Optional push button** (normally open), e.g. mounted on the box. The Pico's BOOTSEL button already does the job.
@@ -66,7 +89,7 @@ LCK must be on the pin after BCK. Before connecting XMT to 3.3V, check with the 
 
 ## Wiring: relay to Pico W
 
-> **Warning:** this project switches mains voltage. Build it at your own risk; if you aren't qualified to work with mains wiring, don't, or have an electrician do it.
+> **Warning:** this project switches mains voltage. Build it at your own risk; if you aren't qualified to work with mains wiring, don't do it.
 
 1-channel 5 V relay module HW-482 (relay JQC3F-05VDC-C, contacts 10 A 250 VAC; pins S, \+, −):
 
@@ -94,23 +117,16 @@ Wire it between GP14 (pin 19) and GND (pin 18); the internal pull-up is used. It
 
 ### Testing the relay
 
-Before connecting mains, check the relay on its own: it should click on when audio plays and off after the off delay. Shorten `POWER_OFF_DELAY_MS` in `src/board.h` for the test, so you don't wait 5 minutes for it to switch off.
+Before connecting mains, check the relay on its own: it should click on when audio plays, and off 5 minutes after it stops.
 
 ### Speakers
 
-- Turn the BX5 volume knobs right down before the first test, then bring them up gradually.
-- The relay sequences power for you: the monitors come on when audio starts and go off after the off delay. Listen for thumps at switch-on and switch-off, with the volume low at first.
-- Hum or digital whine is usually noise from the Pico's USB supply or a ground loop. Try a different USB charger, ideally on the same power strip as the speakers. A USB cable to a computer can cause a ground loop too; then plug the computer into that power strip as well.
+- Turn the monitors' volume knobs right down before the first test, then bring them up gradually.
+- If you hear hum or whine, try a different USB charger, or plug everything, including the computer, into the same power strip.
 
 ### Pairing an Echo Dot
 
 The Pico is discoverable as "Audio Switch", or the name you gave it on the settings page, while nothing is paired yet, and for 2 minutes after a single click of the button (LED double-blinking). In the Alexa app, open the Echo's device settings and choose Bluetooth Devices, then Pair A New Device. Pairing is "Just Works", with no PIN. The first device paired becomes the preferred one, which the Pico reconnects to by itself, so pair your main source first.
-
-Things to check on first use:
-
-- **Alexa's voice responses** normally play through the speakers too, not only music.
-- **Clipped starts:** the monitors need a moment to power up, so the first second of audio after a long silence may be lost. The relay already switches on when a stream starts, before any audio has been decoded, which helps if the Echo opens the stream only when it plays.
-- **Idle stream:** if the Echo keeps the stream open and sends silence, the speakers still turn off after the off delay, because the decision is based on the audio level. If they never turn off, the source is sending low-level noise: raise `SIGNAL_THRESHOLD` in `src/board.h`.
 
 ### Playing from a computer over USB
 
@@ -155,26 +171,11 @@ Only one program can use the port at a time. If connecting fails, close other pr
 
 - [docs/building.md](docs/building.md): toolchain setup, building, flashing, the debug console
 
-## Layout
+## Licence
 
+The code in this repository is under the [MIT licence](LICENSE), except where a file carries its own notice. The one that matters is `src/bt/bt.cpp`: it is partly adapted from a BTstack example, whose notice allows personal, non-commercial use only. That also applies to the firmware built with it.
 
-|Path|Contents|
-|:---|:---|
-|`src/main.cpp`|Core 0: speaker power, button, LED, USB (settings page, debug console)|
-|`src/bt/`|Core 1: BTstack A2DP sink and AVRCP (`bt.cpp`), BTstack configuration|
-|`src/audio/`|I2S output: PIO program and DMA-driven BTstack audio sink; equalizer, width, leveller and limiter (`dsp.*`); frequency bars (`spectrum.*`)|
-|`src/settings.*`|Sound settings and the settings page's commands|
-|`src/usb.cpp`, `src/usb_drive.*`|USB: serial port, speaker, and the read-only drive with the settings page|
-|`src/usb_audio.*`|Audio from the computer, between the USB stack and the output|
-|`src/device_names.*`|Names of the paired devices|
-|`src/power_ctrl.*`, `src/button.*`, `src/settings.*`, `src/device_names.*`, `src/usb_drive.*`, `src/usb_audio.*`, `src/audio/dsp.*`, `src/audio/spectrum.*`|Pure logic, host-tested|
-|`src/board.h`|Pins and tunables (off delay, silence threshold, default volume, built-in sound presets)|
-|`web/audio-switch.html`|Settings page, built into the firmware|
-|`tests/`|Host unit tests (`sh tests/run_tests.sh` in WSL)|
-
-## Licence notes
-
-BTstack is used under the Raspberry Pi licence that ships with the Pico SDK, which covers its use on Pico W boards. `src/bt/bt.cpp` adapts code from BTstack's `a2dp_sink_demo.c` and keeps its BlueKitchen notice. That notice limits redistribution to personal, non-commercial use.
+BTstack itself comes with the Pico SDK, under a Raspberry Pi licence that covers its use on Pico W boards.
 
 ## Disclaimer
 

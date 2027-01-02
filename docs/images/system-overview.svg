@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1020 556" width="1020" height="556" role="img" aria-labelledby="title desc">
   <title id="title">audio-switch system overview</title>
-  <desc id="desc">An Echo Dot streams music over Bluetooth to the audio-switch box, and a computer plays through it over a USB cable in 16 or 24 bit at 44.1 or 48 kHz. The box holds a Pico W, a PCM5102A DAC and a relay. The box takes mains power from the wall socket, switches the monitors' mains on when sound plays and off after 5 minutes of silence, and sends the audio to the powered monitors over a cable.</desc>
+  <desc id="desc">An Echo Dot or a phone streams music over Bluetooth to the audio-switch box, and a computer plays through it over a USB cable in 16 or 24 bit at 44.1 or 48 kHz. Over the same cable, the computer shows the settings page of the box in its browser. The box switches between them by itself: the last Bluetooth device to connect plays, and the computer while no Bluetooth device does. The box holds a Pico W, a PCM5102A DAC and a relay. The box takes mains power from the wall socket, switches the monitors' mains on when sound plays and off after 5 minutes of silence, and sends the audio to the powered monitors over a cable.</desc>
 
   <defs>
     <marker id="arrow-audio" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse">
@@ -21,10 +21,17 @@
   <!-- Card, so the drawing reads the same on light and dark pages -->
   <rect x="1" y="1" width="1018" height="554" rx="16" fill="#ffffff" stroke="#d0d7de" stroke-width="2"/>
 
-  <!-- Computer: a laptop -->
+  <!-- Computer: a laptop, showing the settings page with its equalizer -->
   <g>
     <rect x="82" y="30" width="96" height="64" rx="6" fill="#3b4250"/>
     <rect x="88" y="36" width="84" height="52" rx="2" fill="#dbeafe"/>
+    <g fill="#2563eb">
+      <rect x="98" y="62" width="8" height="20" rx="1"/>
+      <rect x="112" y="50" width="8" height="32" rx="1"/>
+      <rect x="126" y="56" width="8" height="26" rx="1"/>
+      <rect x="140" y="44" width="8" height="38" rx="1"/>
+      <rect x="154" y="66" width="8" height="16" rx="1"/>
+    </g>
     <path d="M70,94 H190 L184,104 H76 z" fill="#5b6472"/>
     <text x="130" y="129" text-anchor="middle" class="name">Computer</text>
   </g>
@@ -33,7 +40,7 @@
   <g transform="translate(0,90)">
 
   <!-- Echo Dot: a round smart speaker with a light ring -->
-  <g>
+  <g transform="translate(-45,0)">
     <path d="M68,190 v38 a62,20 0 0 0 124,0 v-38 z" fill="#5b6472"/>
     <ellipse cx="130" cy="190" rx="62" ry="20" fill="#3b4250"/>
     <ellipse cx="130" cy="190" rx="57" ry="17" fill="none" stroke="#38bdf8" stroke-width="3"/>
@@ -42,8 +49,16 @@
     <circle cx="138" cy="184" r="3" fill="#8b949e"/>
     <circle cx="152" cy="190" r="3" fill="#8b949e"/>
     <text x="130" y="280" text-anchor="middle" class="name">Echo Dot</text>
-    <text x="130" y="300" text-anchor="middle" class="note">or a phone, TV, computer</text>
   </g>
+
+  <!-- Phone -->
+  <g>
+    <rect x="166" y="166" width="42" height="80" rx="7" fill="#3b4250"/>
+    <rect x="170" y="174" width="34" height="62" rx="2" fill="#dbeafe"/>
+    <path d="M180,193 L198,205 L180,217 z" fill="#2563eb"/>
+    <text x="187" y="280" text-anchor="middle" class="name">Phone</text>
+  </g>
+  <text x="136" y="300" text-anchor="middle" class="note">or a TV, computer</text>
 
   <!-- Bluetooth -->
   <g fill="none" stroke="#2563eb" stroke-width="4" stroke-linecap="round">
@@ -127,7 +142,19 @@
   </g>
 
   <!-- USB cable from the computer to the box -->
-  <path d="M194,74 H452 Q470,74 470,92 V202" fill="none" stroke="#2563eb" stroke-width="4" stroke-linecap="round" marker-end="url(#arrow-audio)"/>
-  <text x="326" y="62" text-anchor="middle" class="audio">USB</text>
-  <text x="326" y="96" text-anchor="middle" class="note">16 or 24 bit, 44.1 or 48 kHz</text>
+  <path d="M202,74 H452 Q470,74 470,92 V202" fill="none" stroke="#2563eb" stroke-width="4" stroke-linecap="round" marker-start="url(#arrow-audio)" marker-end="url(#arrow-audio)"/>
+  <text x="330" y="62" text-anchor="middle" class="audio">USB</text>
+  <text x="330" y="96" text-anchor="middle" class="note">sound: 16 or 24 bit, 44.1 or 48 kHz</text>
+  <text x="330" y="114" text-anchor="middle" class="note">settings page in the browser</text>
+
+  <!-- Selector switch: the box chooses the source by itself -->
+  <g fill="none" stroke="#2563eb" stroke-width="3" stroke-linecap="round">
+    <circle cx="506" cy="146" r="4"/>
+    <circle cx="506" cy="174" r="4"/>
+    <circle cx="538" cy="160" r="4"/>
+    <path d="M534,158 L511,148"/>
+  </g>
+  <text x="554" y="146" class="audio">Automatic source switching</text>
+  <text x="554" y="165" class="note">the last Bluetooth device to connect plays,</text>
+  <text x="554" y="182" class="note">USB plays while no Bluetooth device does</text>
 </svg>
