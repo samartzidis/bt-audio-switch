@@ -2,12 +2,13 @@
 
 ### Bluetooth, equalizer and automatic power on/off for powered monitors
 
-Raspberry Pi Pico W firmware that turns a pair of powered monitors (e.g. M-Audio BX5) into a multi-device switching Bluetooth speaker, which also switches the speakers on and off.
+Raspberry Pi Pico W firmware that turns a pair of powered monitors (e.g. M-Audio BX5) into a Bluetooth and USB speaker that switches between several devices, and turns the monitors on and off by itself.
 
 ![An Echo Dot or a phone streams music over Bluetooth to the audio-switch, and a computer plays through it over USB and shows its settings page. The audio-switch switches between them automatically, turns the monitors' mains power on with sound and off after 5 minutes of silence, and sends the audio to them over a cable](docs/images/system-overview.svg)
 
 - **Bluetooth audio sink.** An Echo Dot, phone or computer connects over Bluetooth (A2DP, SBC codec, up to 328 kbit/s at 44.1 kHz) and plays audio. The Pico decodes it and sends it over I2S to a PCM5102A DAC, whose line output feeds the monitors.
 - **USB speaker.** A computer connected to the Pico's USB port can also play through it, in 16 or 24 bit at 44.1 or 48 kHz, with no driver to install. It is heard while no Bluetooth source plays: one that starts takes over, and the computer comes back when it pauses or disconnects.
+- **Equalizer and presets.** A five-band equalizer with up to four extra filters, a leveller that makes quiet speech in films easier to hear, and a stereo width setting. Each device can have its own preset. You change them on a [settings page](#sound-settings) that the Pico itself provides over USB.
 - **Automatic speaker power.** A relay switches the monitors' mains power. It turns on when a stream starts or audio is heard, and off after 5 minutes with nothing above the silence threshold. A silent but open stream, which some sources keep up, also counts as nothing playing.
 - **One source at a time, last one wins.** When a second paired device connects, the Pico drops the current source and plays the new one. The computer on USB stays connected meanwhile, but is silent while a Bluetooth source plays.
 - **Preferred device.** The first device ever paired is the preferred one, unless you choose another, or none, on the settings page. While no source is connected, the Pico tries to connect to it every 30 s, so it comes back by itself after a dropout or once it is in range again. It doesn't after a deliberate disconnect (from that device, or a long press of the button) until that device connects again by itself or the Pico restarts. Forgetting all pairings also clears it; the next device paired becomes the preferred one.
@@ -115,6 +116,14 @@ Wire it between GP14 (pin 19) and GND (pin 18); the internal pull-up is used. It
 
 ## Setting up
 
+### Flashing the firmware
+
+Do this with the mains lead unplugged.
+
+1. Build the firmware as described in [docs/building.md](docs/building.md).
+2. Hold the Pico's BOOTSEL button while plugging it into the computer. A drive named **RPI-RP2** appears.
+3. Copy the `.uf2` file to that drive. The Pico restarts by itself, and its LED double-blinks: it is ready to pair.
+
 ### Testing the relay
 
 Before connecting mains, check the relay on its own: it should click on when audio plays, and off 5 minutes after it stops.
@@ -130,7 +139,7 @@ The Pico is discoverable as "Audio Switch", or the name you gave it on the setti
 
 ### Playing from a computer over USB
 
-Connect the Pico's USB port to the computer and choose **Audio Switch (USB)** as its sound output. Windows may choose it by itself the first time; click the speaker icon in the taskbar to change that. Windows 10 and 11 work; macOS and Linux should, but are untested.
+Connect the Pico's USB port to the computer and choose **Audio Switch (USB)** as its sound output. Windows may choose it by itself the first time; click the speaker icon in the taskbar to change that. Windows 11 works; Windows 10, macOS and Linux should, but are untested.
 
 - The computer is silent while a Bluetooth source has a stream open. Some sources keep one open without playing anything: disconnect such a source to hear the computer.
 - A notification sound from a connected phone can also interrupt the computer briefly.
