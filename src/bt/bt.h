@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "usb.h"
+
 /// @brief Bluetooth A2DP sink with AVRCP volume, on BTstack. bt::main() runs the stack on core 1 and also
 /// drives audio_out there. Core 0 talks to it only through two queues: events from core 1, requests to it.
 namespace bt
@@ -48,4 +50,7 @@ namespace bt
     constexpr size_t SETTINGS_LINE_SIZE = 80;
     const char* settings_reply();
     void settings_reply_done();
+
+    /// Core 0: whether the computer should see a speaker, a setting. Unknown until it has been loaded.
+    usb::speaker usb_speaker();
 }

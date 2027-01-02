@@ -41,6 +41,7 @@
 
 #include "bt.h"
 
+#include <atomic>
 #include <cinttypes>
 #include <cstdio>
 #include <cstring>
@@ -64,6 +65,7 @@
 #include "globals.h"
 #include "logger.h"
 #include "settings.h"
+#include "usb_audio.h"
 
 namespace bt
 {
@@ -112,6 +114,7 @@ namespace bt
         constexpr uint32_t RECONNECT_FIRST_DELAY_MS = 2000;   // First try after the stack is up
         constexpr uint32_t NAMES_TAG = ((uint32_t)'A' << 24) | ('N' << 16) | ('A' << 8) | 'M'; // Names of paired devices, likewise
         constexpr uint32_t LOCAL_NAME_TAG = ((uint32_t)'A' << 24) | ('L' << 16) | ('N' << 8) | 'M'; // Our own name, if changed
+        constexpr uint32_t NO_SPEAKER_TAG = ((uint32_t)'A' << 24) | ('U' << 16) | ('S' << 8) | 'B'; // Only there when the USB speaker is switched off
         constexpr uint32_t LOUDNESS_TAG = ((uint32_t)'A' << 24) | ('L' << 16) | ('D' << 8) | 'N'; // How much sources are turned down
         constexpr uint32_t NAME_REQUEST_DELAY_MS = 3000;      // After a source connected, when the connection has settled
         // How long a device may take to answer when we connect to it, in units of 0.625 ms: 5.12 s, the Bluetooth default.
@@ -190,6 +193,11 @@ namespace bt
             bool used;
         };
         source_volume g_source_volumes[NVM_NUM_LINK_KEYS] = { };
+
+        bool g_usb_playing = false;               // Audio from the computer, while no source streams
+        std::atomic<usb::speaker> g_usb_speaker{ usb::speaker::unknown }; // Written here, read by core 0
+        bool g_usb_heard = false;                 // It is heard, or was last: its preset and loudness apply
+        uint8_t g_usb_volume = 0;
 
         uint32_t g_stream_started_ms = 0;
         uint32_t g_avrcp_connected_ms = 0;
@@ -524,10 +532,32 @@ namespace bt
                 dbg_print("bt: saving the loudness failed\n");
         }
 
-        // Of the source the volume belongs to
+        void load_usb_speaker()
+        {
+            const btstack_tlv_t* tlv;
+            void* context;
+            uint8_t stored;
+            g_settings.load_computer(!get_tlv(&tlv, &context) || tlv->get_tag(context, NO_SPEAKER_TAG, &stored, sizeof(stored)) <= 0);
+            g_usb_speaker = g_settings.is_computer_on() ? usb::speaker::on : usb::speaker::off;
+        }
+
+        void save_usb_speaker()
+        {
+            const btstack_tlv_t* tlv;
+            void* context;
+            if (!get_tlv(&tlv, &context))
+                return;
+            const uint8_t off = 1;
+            if (g_settings.is_computer_on())
+                tlv->delete_tag(context, NO_SPEAKER_TAG);
+            else if (tlv->store_tag(context, NO_SPEAKER_TAG, &off, sizeof(off)) != 0)
+                dbg_print("bt: saving the USB speaker setting failed\n");
+        }
+
+        // Of the computer, or the source the volume belongs to
         void apply_loudness()
         {
-            audio_out::set_loudness(g_settings.loudness(g_volume_addr));
+            audio_out::set_loudness(g_settings.loudness(g_usb_heard ? settings::COMPUTER : g_volume_addr));
         }
 
         const uint8_t* current_source()
@@ -535,10 +565,26 @@ namespace bt
             return g_a2dp.a2dp_cid != 0 ? g_a2dp.addr : nullptr;
         }
 
+        size_t active_preset()
+        {
+            return g_settings.active_preset(g_usb_heard ? settings::COMPUTER : current_source());
+        }
+
         // Each source has its own sound preset; the settings page can choose another one for now
         void apply_sound_preset()
         {
-            audio_out::set_preset(g_settings.sound(g_settings.active_preset(current_source())));
+            audio_out::set_preset(g_settings.sound(active_preset()));
+        }
+
+        // The computer is heard from now on, or a Bluetooth source
+        void set_usb_heard(bool usb)
+        {
+            if (usb == g_usb_heard)
+                return;
+            g_usb_heard = usb;
+            g_settings.source_connected();
+            apply_sound_preset();
+            apply_loudness();
         }
 
         void clear_preferred()
@@ -629,16 +675,19 @@ namespace bt
             g_outgoing_cid = 0;
         }
 
+        void switch_usb_speaker();
+
         void process_settings_commands()
         {
             char line[SETTINGS_LINE_SIZE];
             if (!queue_is_empty(&g_settings_replies) || !queue_try_remove(&g_settings_lines, line))
                 return;
 
-            settings::live_status status = { current_source(), g_a2dp.streaming, g_source_volume,
+            settings::live_status status = { current_source(), g_a2dp.streaming || g_usb_playing,
+                                             g_usb_heard ? usb_audio::input.volume() : g_source_volume,
                                              (int)(audio_out::leveller_gain_db() * 10), (int)(cpu_load::recent_pm() / 10),
                                              VERSION_STRING, g_devices, list_paired_devices(),
-                                             g_wanted ? g_wanted_addr : nullptr, g_devices_revision, BT_DEVICE_NAME };
+                                             g_wanted ? g_wanted_addr : nullptr, g_devices_revision, BT_DEVICE_NAME, g_usb_heard };
             const settings::result result = g_settings.handle(line, status, g_settings_reply, sizeof(g_settings_reply));
             if (result.sound_changed)
                 apply_sound_preset();
@@ -651,6 +700,7 @@ namespace bt
                 save_local_name();
                 save_loudness();
             }
+            switch_usb_speaker();
             if (result.action == settings::result::unpair)
                 unpair(result.address);
             else if (result.action == settings::result::prefer)
@@ -734,11 +784,17 @@ namespace bt
         // Volume
         //
 
+        void apply_volume()
+        {
+            const uint8_t volume = g_usb_playing ? g_usb_volume : g_source_volume;
+            btstack_audio_sink_get_instance()->set_volume(FIXED_FULL_VOLUME ? 127 : volume);
+        }
+
         void set_volume(uint8_t volume, bool notify_source)
         {
             volume = btstack_min(volume, 127);
             g_source_volume = volume;
-            btstack_audio_sink_get_instance()->set_volume(FIXED_FULL_VOLUME ? 127 : volume);
+            apply_volume();
             if (notify_source && g_avrcp_cid != 0)
                 avrcp_target_volume_changed(g_avrcp_cid, volume);
             push_event(event_type::volume, volume);
@@ -925,6 +981,69 @@ namespace bt
             g_sbc_frame_size = 0;
 
             btstack_audio_sink_get_instance()->close();
+        }
+
+        ////////////////////////////////////////////////////////////////////////////////////////////
+        // Audio from the computer over USB: played while no source streams
+        //
+
+        void usb_playback_handler(int32_t* samples, size_t num_frames)
+        {
+            usb_audio::input.read(samples, num_frames); // The rest stays silent
+        }
+
+        void start_usb_playback()
+        {
+            dbg_print("bt: playing from USB, %lu Hz, %u bit\n", (unsigned long)usb_audio::input.sample_rate(), usb_audio::input.bits());
+            media_processing_close(); // Of a paused source: it starts again with the stream
+            g_usb_playing = true;
+            g_usb_volume = usb_audio::input.volume();
+            apply_volume();
+            set_usb_heard(true);
+            usb_audio::input.start();
+            audio_out::init_stream(usb_audio::input.sample_rate(), &usb_playback_handler);
+            btstack_audio_sink_get_instance()->start_stream();
+        }
+
+        void stop_usb_playback()
+        {
+            if (!g_usb_playing)
+                return;
+            dbg_print("bt: playing from USB ended\n");
+            btstack_audio_sink_get_instance()->close();
+            usb_audio::input.stop();
+            g_usb_playing = false;
+            apply_volume();
+        }
+
+        // Called often. A source that starts to stream stops it right away (A2DP_SUBEVENT_STREAM_STARTED)
+        void update_usb_playback()
+        {
+            const uint32_t now = btstack_run_loop_get_time_ms();
+            if (g_usb_playing && usb_audio::input.is_finished(now))
+                stop_usb_playback();
+            if (!g_usb_playing && !g_a2dp.streaming && g_settings.is_computer_on() && usb_audio::input.is_ready(now))
+                start_usb_playback();
+            if (g_usb_playing && usb_audio::input.volume() != g_usb_volume)
+            {
+                g_usb_volume = usb_audio::input.volume();
+                apply_volume();
+            }
+        }
+
+        void switch_usb_speaker()
+        {
+            const usb::speaker wanted = g_settings.is_computer_on() ? usb::speaker::on : usb::speaker::off;
+            if (wanted == g_usb_speaker)
+                return;
+            dbg_print("bt: USB speaker %s\n", wanted == usb::speaker::on ? "on" : "off");
+            if (wanted == usb::speaker::off)
+            {
+                stop_usb_playback();
+                set_usb_heard(false);
+            }
+            save_usb_speaker();
+            g_usb_speaker = wanted; // Core 0 does the rest
         }
 
         bool read_media_data_header(uint8_t* packet, int size, int* offset)
@@ -1195,8 +1314,13 @@ namespace bt
                     bd_addr_copy(g_source_addr, g_a2dp.addr);
                     dbg_print("bt: A2DP connected to %s%s\n", bd_addr_to_str(g_a2dp.addr), g_a2dp.outgoing ? " (by us)" : "");
                     begin_source_volume(g_a2dp.addr);
-                    g_settings.source_connected();
-                    apply_sound_preset();
+                    if (!g_usb_playing) // Otherwise the computer is heard until the source streams
+                    {
+                        g_usb_heard = false;
+                        g_settings.source_connected();
+                        apply_sound_preset();
+                        apply_loudness();
+                    }
                     adopt_preferred(g_a2dp.addr);
                     if (is_preferred(g_a2dp.addr) && g_reconnect_paused)
                     {
@@ -1283,6 +1407,8 @@ namespace bt
                     dbg_print("bt: stream started\n");
                     g_a2dp.streaming = true;
                     g_stream_started_ms = btstack_run_loop_get_time_ms();
+                    stop_usb_playback();
+                    set_usb_heard(false);
                     if (g_a2dp.sbc_configuration.reconfigure)
                         media_processing_close();
                     media_processing_init(&g_a2dp.sbc_configuration); // Playback starts once the buffer has filled
@@ -1428,7 +1554,7 @@ namespace bt
                    (unsigned long)g_dry_buffers, g_sbc_frames_buffered, g_lowest_frames == INT32_MAX ? 0 : g_lowest_frames);
             g_lowest_frames = INT32_MAX;
             const int gain = (int)(audio_out::leveller_gain_db() * 10);
-            printf("cpu: audio: preset %s, leveller gain %s%d.%d dB\n", g_settings.preset_name(g_settings.active_preset(current_source())),
+            printf("cpu: audio: preset %s, leveller gain %s%d.%d dB\n", g_settings.preset_name(active_preset()),
                    gain < 0 ? "-" : "+", abs(gain) / 10, abs(gain) % 10);
             cpu_load::reset(); // After printing, so the printing doesn't count
             audio_out::reset_fill_stats();
@@ -1485,7 +1611,7 @@ namespace bt
                         break;
                     case request_type::next_preset:
                     {
-                        const size_t preset = (g_settings.active_preset(current_source()) + 1) % g_settings.num_presets();
+                        const size_t preset = (active_preset() + 1) % g_settings.num_presets();
                         g_settings.use_for_now(preset);
                         apply_sound_preset();
                         dbg_print("bt: sound preset %s\n", g_settings.preset_name(preset));
@@ -1503,6 +1629,7 @@ namespace bt
             }
 
             process_settings_commands();
+            update_usb_playback();
             connect_wanted();
             check_source_volume();
             cpu_load::sample();
@@ -1638,6 +1765,7 @@ namespace bt
         setup();
         load_settings();
         load_loudness();
+        load_usb_speaker();
         load_names();
         apply_sound_preset();
         load_preferred(); // The key-value store is up since cyw43_arch_init(): known before the first status request
@@ -1695,6 +1823,11 @@ namespace bt
     {
         uint8_t ready;
         queue_try_remove(&g_settings_replies, &ready);
+    }
+
+    usb::speaker usb_speaker()
+    {
+        return g_usb_speaker;
     }
 
     bool request_next_preset()

@@ -16,7 +16,7 @@
 ///   @get                                    all settings, and the paired devices
 ///   @status                                 what is playing now
 ///   @spectrum                               the frequency bars; answered on core 0 (main.cpp), not here
-///   @use <preset>                           listen to a preset for now, until a source connects; changes no settings
+///   @use <preset>                           listen to a preset for now, until another source is heard or one connects; changes no settings
 ///   @default <preset>                       preset for sources not seen before
 ///   @source <address> <preset>              preset for a source, from the next time it connects
 ///   @label <address> <name>                 name shown for a source
@@ -25,6 +25,7 @@
 ///   @connect <address>                      connect to a paired device; it replaces the connected one
 ///   @disconnect                             disconnect the connected source, without reconnecting by itself
 ///   @prefer <address>                       the paired device to reconnect to by itself, or "none"; from @save on
+///   @computer <on>                          0: no speaker for the computer on USB, 1: one again. At once and for good; USB disconnects for a moment
 ///   @bluetooth <name>                       the name other devices see, or the built-in one without <name>
 ///   @slider <preset> <slider> <gain>
 ///   @band <preset> <band> <type> <frequency> <gain> <q>    extra filter, added to the sliders. Type: 0 off, 1 peak, 2 low shelf, 3 high shelf, 4 high-pass
@@ -37,12 +38,16 @@
 ///   @save, @undo                            store in flash; go back to what is stored
 ///
 /// Preset 0 is always "Flat" and can't be changed or removed.
+///
+/// The computer that plays over USB is a source too, with the address 00:00:00:00:00:00. It is always in the list, and its
+/// preset is heard at once.
 namespace settings
 {
     constexpr size_t MAX_PRESETS = 10; // With Flat. More also need room in flash: see bt.cpp
     constexpr size_t NUM_BUILT_IN = 4;
     constexpr size_t NUM_BANDS = 4; // Up to 10% of core 1 each, when sharp
     constexpr size_t NUM_SOURCES = 8;
+    constexpr uint8_t COMPUTER[6] = { }; // Address of the computer: no Bluetooth device has it
 
     /// The sliders' bands. The outer ones are shelves, so they also cover everything beyond them.
     struct slider
@@ -141,7 +146,7 @@ namespace settings
     /// What is happening now, for @status and @use
     struct live_status
     {
-        const uint8_t* source; // Address of the connected source, or nullptr
+        const uint8_t* source; // Address of the connected Bluetooth source, or nullptr
         bool playing;
         uint8_t volume;        // 0..127
         int gain;              // Leveller and limiter, tenths of a dB
@@ -152,6 +157,7 @@ namespace settings
         const uint8_t* connecting = nullptr; // Address of the device being connected to because of @connect
         unsigned devices_revision = 0;   // Changes with the paired devices, their names and the preferred one
         const char* built_in_name = "";  // Bluetooth name of the Audio Switch, unless it is changed
+        bool usb = false;                // The computer is heard over USB, or was last, and not `source`
     };
 
     struct result
@@ -184,6 +190,10 @@ namespace settings
         int loudness(const uint8_t* address) const { return loudness_in(loudness_, address); }
         bool load_loudness(const void* stored, size_t size);
         const loudness_data& saved_loudness() const { return saved_loudness_; }
+
+        /// Whether the computer can play over USB. Changed at once, without @save, and stored separately.
+        bool is_computer_on() const { return computer_on_; }
+        void load_computer(bool on) { computer_on_ = on; }
 
         /// Carry out a command line (without the line end) and write the reply. `size` must be at least REPLY_SIZE.
         static constexpr size_t REPLY_SIZE = 8000;
@@ -222,6 +232,7 @@ namespace settings
         // The device to prefer once saved. Which one is preferred now is the caller's business (device::preferred)
         enum { unchanged, a_device, no_device } new_preferred_ = unchanged;
         uint8_t new_preferred_address_[6] = { };
+        bool computer_on_ = true;
         int for_now_ = -1; // Chosen with @use, or -1. Not stored
     };
 }

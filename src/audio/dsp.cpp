@@ -14,8 +14,8 @@
 
 // Number formats
 //
-// Samples are 32-bit with full scale at 2^26: 11 bits below a 16-bit sample's last bit, and 12 dB of headroom above
-// full scale. They saturate just below 2^28. Biquad coefficients are Q25.
+// Full scale is at 2^26 (dsp.h): 11 bits below a 16-bit sample's last bit, and 12 dB of headroom above. In the filters
+// samples saturate just below 2^28. Biquad coefficients are Q25.
 //
 // The Cortex-M0+ only multiplies 32 x 32 -> 32 bits, so both factors are split into 16-bit halves. With samples below
 // 2^28 the sum of the middle products fits in 32 bits while the coefficients' magnitudes add up to less than 24,
@@ -26,8 +26,7 @@ namespace dsp
     namespace
     {
         constexpr double PI = 3.14159265358979323846;
-        constexpr int SAMPLE_SHIFT = 11;
-        constexpr int FULL_SCALE_LOG2 = 26;
+        constexpr int SHIFT_16_BIT = FULL_SCALE_LOG2 - 15;
         constexpr int32_t SAMPLE_MAX = (1 << 28) - 4096;
 
         constexpr double DB_PER_OCTAVE = 6.020599913;
@@ -169,7 +168,7 @@ namespace dsp
         if (bypassed_)
             return;
 
-        preamp_ = (int32_t)std::lround((1 << SAMPLE_SHIFT) *
+        preamp_ = (int32_t)std::lround((1 << 12) *
                                        std::pow(10.0, std::clamp<double>(preset_.preamp_db, -24, 12) / 20));
         for (size_t i = 0; i < preset_.num_bands; i++)
         {
@@ -355,6 +354,33 @@ namespace dsp
         }
     }
 
+    void DSP_IN_RAM(from_16_bit)(const int16_t* from, int32_t* to, size_t num_samples)
+    {
+        for (size_t i = 0; i < num_samples; i++)
+            to[i] = from[i] * (1 << SHIFT_16_BIT);
+    }
+
+    void DSP_IN_RAM(from_24_bit)(const uint8_t* from, int32_t* to, size_t num_samples)
+    {
+        for (size_t i = 0; i < num_samples; i++, from += 3) // To the top of the word first, for the sign
+            to[i] = (int32_t)((uint32_t)from[0] << 8 | (uint32_t)from[1] << 16 | (uint32_t)from[2] << 24) >> (31 - FULL_SCALE_LOG2);
+    }
+
+    int16_t DSP_IN_RAM(to_16_bit)(int32_t sample)
+    {
+        return (int16_t)std::clamp<int32_t>((sample + (1 << (SHIFT_16_BIT - 1))) >> SHIFT_16_BIT, INT16_MIN, INT16_MAX);
+    }
+
+    void DSP_IN_RAM(to_32_bit)(int32_t* samples, size_t num_samples, int32_t gain_q15)
+    {
+        constexpr int32_t FULL_SCALE = 1 << FULL_SCALE_LOG2;
+        for (int32_t* const end = samples + num_samples; samples != end; samples++)
+        {
+            const int32_t s = *samples >= FULL_SCALE ? FULL_SCALE - 1 : *samples < -FULL_SCALE ? -FULL_SCALE : *samples;
+            *samples = (s >> 16) * gain_q15 * 64 + (int32_t)((((uint32_t)s & 0xffff) * (uint32_t)gain_q15) >> 10);
+        }
+    }
+
     void DSP_IN_RAM(processor::run_peak)(const svf_coefficients& c, svf_state& s, int32_t* samples, size_t count)
     {
         const int32_t damping = c.damping, band = c.band, low = c.low, mix = c.mix_band;
@@ -482,7 +508,7 @@ namespace dsp
             gain_log2_ = limit;
     }
 
-    void DSP_IN_RAM(processor::process)(int16_t* samples, size_t num_frames)
+    void DSP_IN_RAM(processor::process)(int32_t* samples, size_t num_frames)
     {
         if (bypassed_)
             return;
@@ -492,8 +518,8 @@ namespace dsp
             const size_t count = std::min(num_frames, BLOCK_FRAMES);
             for (size_t i = 0; i < count; i++)
             {
-                left_[i] = samples[2 * i] * preamp_;
-                right_[i] = samples[2 * i + 1] * preamp_;
+                left_[i] = multiply(samples[2 * i], preamp_) * 16;
+                right_[i] = multiply(samples[2 * i + 1], preamp_) * 16;
             }
 
             for (size_t band = 0; band < preset_.num_bands; band++)
@@ -519,10 +545,9 @@ namespace dsp
             {
                 gain += step;
                 const int32_t g = gain >> 8; // Q15
-                const auto apply = [g](int32_t s) -> int16_t
+                const auto apply = [g](int32_t s) // The limiter keeps the result below full scale
                 {
-                    const int32_t scaled = (s >> 16) * g + (int32_t)(((((uint32_t)s & 0xffff) >> 4) * (uint32_t)g) >> 12);
-                    return (int16_t)std::clamp<int32_t>((scaled + 512) >> 10, INT16_MIN, INT16_MAX);
+                    return (s >> 16) * g * 2 + (int32_t)(((((uint32_t)s & 0xffff) >> 4) * (uint32_t)g) >> 11);
                 };
                 samples[2 * i] = apply(left_[i]);
                 samples[2 * i + 1] = apply(right_[i]);

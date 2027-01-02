@@ -36,7 +36,7 @@ Output goes to `build/debug` or `build/release`. Release file names include the 
 sh tests/run_tests.sh     # from WSL or Linux, needs g++
 ```
 
-These test `power_ctrl` (when the relay switches), `button` (debounce, short, long and very long press), `audio/dsp` (equalizer response, leveller, limiter), `settings` (commands, saving), `device_names` and `usb_drive` (its contents). Keep these modules free of Pico SDK dependencies.
+These test `power_ctrl` (when the relay switches), `button` (debounce, short, long and very long press), `audio/dsp` (equalizer response, leveller, limiter), `settings` (commands, saving), `device_names`, `usb_drive` (its contents) and `usb_audio` (buffering, and how fast the computer should send). Keep these modules free of Pico SDK dependencies.
 
 ## Flashing and serial console
 
@@ -56,7 +56,7 @@ These test `power_ctrl` (when the relay switches), `button` (debounce, short, lo
   | `b` | Equalizer benchmark: the time to process one 5.8 ms output buffer. The console pauses briefly |
 
 - **Release builds** have no console, but use the same USB serial port for the settings page, so they can be reflashed over USB in the same way.
-- **USB drive:** the firmware contains `web/audio-switch.html` and shows it on a read-only drive, so rebuild and flash after changing the page. While working on it, open the file from `web/` directly. Debug builds with `DEBUG_STDIO=uart` have no USB, so no drive either.
+- **USB drive:** the firmware contains `web/audio-switch.html` and shows it on a read-only drive, so rebuild and flash after changing the page. While working on it, open the file from `web/` directly. Debug builds with `DEBUG_STDIO=uart` have no USB, so no drive or speaker either.
 - **Settings commands** also work in a terminal, in both kinds of build: lines starting with `@`, such as `@get`. They are listed in `src/settings.h`.
 - Debug builds are compiled for debugging (`-Og`), so their load figures are higher than a release build's.
 - Pairings (link keys) are kept in the last two flash sectors (BTstack's flash bank). Flashing a UF2 doesn't touch them, so they survive firmware updates. Use `f` to clear them.

@@ -19,6 +19,8 @@
 #include "globals.h"
 #include "logger.h"
 #include "power_ctrl.h"
+#include "usb.h"
+#include "usb_audio.h"
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 // Definitions and constants
@@ -173,8 +175,8 @@ static void button_task(uint32_t now)
 static void led_task(uint32_t now)
 {
     // Discoverable (nothing paired yet, or pairing window open):  a double blink every ~2.75 s
-    // Paired, no source connected:                               a short blink every ~2 s
     // Audio playing and speakers on:                             flashing (250 ms on, 250 ms off)
+    // Paired, no source connected:                               a short blink every ~2 s
     // Connected, no audio:                                       steady
     // While the button is held: flicker (125 ms) once the long press (disconnect) is recognised, fast flicker
     // (40 ms) once the very long press (forget pairings) is; back to the above on release.
@@ -187,10 +189,10 @@ static void led_task(uint32_t now)
         config = led::led_config::flicker_fast;
     else if (g_discoverable)
         config = led::led_config::blink2;
+    else if (audio_playing && g_relay_on) // Also from the computer, with no source connected
+        config = led::led_config::blink;
     else if (!g_bt_connected)
         config = led::led_config::blink1;
-    else if (audio_playing && g_relay_on)
-        config = led::led_config::blink;
 
     globals::g_led.set_config(config);
 }
@@ -216,7 +218,7 @@ static void run_benchmark()
           { true, -35, 3, 10, -65, 5, 300 } },
     };
     static dsp::processor processor;
-    static int16_t samples[512];
+    static int32_t samples[512];
     for (const dsp::preset& p : cases)
     {
         processor.set_preset(p);
@@ -224,7 +226,7 @@ static void run_benchmark()
         for (int run = 0; run < 100; run++)
         {
             for (int i = 0; i < 512; i++)
-                samples[i] = (int16_t)((i * 7919 + run * 104729) % 20001 - 10000);
+                samples[i] = ((i * 7919 + run * 104729) % 20001 - 10000) * 2048;
             const uint32_t start = time_us_32();
             processor.process(samples, 256);
             total_us += time_us_32() - start;
@@ -342,6 +344,19 @@ static void send_spectrum(uint32_t now)
     stdio_put_string(reply, -1, false, true);
 }
 
+// Answers @usb: how well audio from the computer arrives, for measurements
+static void send_usb_audio()
+{
+    const usb_audio::statistics s = usb_audio::input.stats();
+    char reply[280];
+    snprintf(reply, sizeof(reply), "@{\"t\":\"usb\",\"rate\":%lu,\"bits\":%u,\"packets\":%lu,\"lost\":%lu,\"underruns\":%lu,\"overruns\":%lu,"
+             "\"level\":%lu,\"feedback\":%lu,\"output_underruns\":%lu,\"stalls\":%lu}\n", (unsigned long)usb_audio::input.sample_rate(), usb_audio::input.bits(),
+             (unsigned long)s.packets, (unsigned long)s.lost, (unsigned long)s.underruns, (unsigned long)s.overruns,
+             (unsigned long)s.level, (unsigned long)s.feedback, (unsigned long)audio_out::underrun_count(),
+             (unsigned long)audio_out::stall_count());
+    stdio_put_string(reply, -1, false, true);
+}
+
 // Input over USB: commands from the settings page, which are lines starting with '@' (settings.h), and in debug
 // builds also single keys. Replies are sent in one piece, so log output can't end up inside them.
 static void console_task(uint32_t now)
@@ -369,6 +384,8 @@ static void console_task(uint32_t now)
             length = 0;
             if (strcmp(line, "@spectrum") == 0)
                 send_spectrum(now);
+            else if (strcmp(line, "@usb") == 0)
+                send_usb_audio();
             else
                 bt::request_settings(line);
         }
@@ -406,6 +423,8 @@ int main()
     stdio_init_all(); // USB: the settings page and, in debug builds, the console, for which it waits up to 2 s
     #ifdef USE_STDIO_UART
         gpio_pull_up(UART_RX_PIN); // Keep RX idle-high without an adapter so noise isn't read as a command
+    #elif !defined(USE_DEBUG_CONSOLE) // The console shouldn't miss the start
+        usb::wait_for_speaker();
     #endif
 
     dbg_print("main: %s %s\n", PRODUCT_STRING, VERSION_STRING);
@@ -432,6 +451,9 @@ int main()
         led_task(now);
         spectrum_task(now);
         console_task(now);
+        #ifndef USE_STDIO_UART
+            usb::task(bt::usb_speaker(), now);
+        #endif
         sleep_ms(LOOP_PERIOD_MS);
     }
 

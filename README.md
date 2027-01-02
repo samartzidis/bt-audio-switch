@@ -7,13 +7,14 @@ Raspberry Pi Pico W firmware that turns a pair of powered monitors (e.g. M-Audio
 ![An Echo Dot streams music over Bluetooth to the audio-switch, which switches the monitors' mains power on with music and off after 5 minutes of silence, and sends the audio to them over a cable](docs/images/system-overview.svg)
 
 - **Bluetooth audio sink.** An Echo Dot, phone or computer connects over Bluetooth (A2DP, SBC codec) and plays audio. The Pico decodes it and sends it over I2S to a PCM5102A DAC, whose line output feeds the monitors.
+- **USB speaker.** A computer connected to the Pico's USB port can also play through it, in 16 or 24 bit at 44.1 or 48 kHz, with no driver to install. It is heard while no Bluetooth source plays: one that starts takes over, and the computer comes back when it pauses or disconnects.
 - **Automatic speaker power.** A relay switches the monitors' mains power. It turns on when a stream starts or audio is heard, and off after 5 minutes with nothing above the silence threshold. A silent but open stream, which some sources keep up, also counts as nothing playing.
-- **One source at a time, last one wins.** When a second paired device connects, the Pico drops the current source and plays the new one.
+- **One source at a time, last one wins.** When a second paired device connects, the Pico drops the current source and plays the new one. The computer on USB stays connected meanwhile, but is silent while a Bluetooth source plays.
 - **Preferred device.** The first device ever paired is the preferred one, unless you choose another, or none, on the settings page. While no source is connected, the Pico tries to connect to it every 30 s, so it comes back by itself after a dropout or once it is in range again. It doesn't after a deliberate disconnect (from that device, or a long press of the button) until that device connects again by itself or the Pico restarts. Forgetting all pairings also clears it; the next device paired becomes the preferred one.
 - **Pairing.** The Pico is discoverable only while nothing is paired (first setup) or for 2 minutes after a click of its button. At any other time it refuses new devices. Devices that have paired once connect directly at any time, without it being discoverable.
 - **Button.** The Pico's own BOOTSEL button (or an optional push button on GP14). A single click opens the 2-minute pairing window, also while something plays. A long press (3 s) disconnects the current source; the LED then flickers fast while the button stays held. Held on to 10 s, it forgets all pairings, and the LED flickers much faster until the button is released; the Pico is then discoverable for setup again.
-- **LED.** Double blink: discoverable. Short blink every 2 s: waiting for a paired source. Steady: connected, nothing playing. Fast flashing: playing.
-- **Volume.** Sources that support AVRCP absolute volume control it; it is applied digitally before the DAC. Sources that don't, such as an Echo Dot, adjust their own audio and are played at full scale. Each device gets its last volume back when it returns, until the Pico restarts; a device it does not know yet starts at 25 %, unless it sets a volume itself. A device that is louder than the others can be turned down on the settings page. With `FIXED_FULL_VOLUME = true` in `src/board.h` it is ignored and the output always plays at full scale, for setting the level on the monitors' own knobs (never use that with headphones).
+- **LED.** Double blink: discoverable. Fast flashing: playing, from Bluetooth or USB. Steady: connected, nothing playing. Short blink every 2 s: waiting for a paired source.
+- **Volume.** Sources that support AVRCP absolute volume control it; it is applied digitally before the DAC. Sources that don't, such as an Echo Dot, adjust their own audio and are played at full scale. Each device gets its last volume back when it returns, until the Pico restarts; a device it does not know yet starts at 25 %, unless it sets a volume itself. A computer on USB uses its own volume control and mute. A device that is louder than the others can be turned down on the settings page. With `FIXED_FULL_VOLUME = true` in `src/board.h` it is ignored and the output always plays at full scale, for setting the level on the monitors' own knobs (never use that with headphones).
 
 Built on the Pico SDK 2.3.1 and its BTstack, with no Arduino layer. The firmware is in C\+\+.
 
@@ -99,7 +100,7 @@ Before connecting mains, check the relay on its own: it should click on when aud
 
 - Turn the BX5 volume knobs right down before the first test, then bring them up gradually.
 - The relay sequences power for you: the monitors come on when audio starts and go off after the off delay. Listen for thumps at switch-on and switch-off, with the volume low at first.
-- Hum or digital whine is usually noise from the Pico's USB supply or a ground loop. Try a different USB charger, ideally on the same power strip as the speakers.
+- Hum or digital whine is usually noise from the Pico's USB supply or a ground loop. Try a different USB charger, ideally on the same power strip as the speakers. A USB cable to a computer can cause a ground loop too; then plug the computer into that power strip as well.
 
 ### Pairing an Echo Dot
 
@@ -111,6 +112,16 @@ Things to check on first use:
 - **Clipped starts:** the monitors need a moment to power up, so the first second of audio after a long silence may be lost. The relay already switches on when a stream starts, before any audio has been decoded, which helps if the Echo opens the stream only when it plays.
 - **Idle stream:** if the Echo keeps the stream open and sends silence, the speakers still turn off after the off delay, because the decision is based on the audio level. If they never turn off, the source is sending low-level noise: raise `SIGNAL_THRESHOLD` in `src/board.h`.
 
+### Playing from a computer over USB
+
+Connect the Pico's USB port to the computer and choose **Audio Switch (USB)** as its sound output. Windows may choose it by itself the first time; click the speaker icon in the taskbar to change that. Windows 10 and 11 work; macOS and Linux should, but are untested.
+
+- The computer is silent while a Bluetooth source has a stream open. Some sources keep one open without playing anything: disconnect such a source to hear the computer.
+- A notification sound from a connected phone can also interrupt the computer briefly.
+- The delay is well under 0.1 s, so films stay in sync.
+- If the same computer is also connected over Bluetooth, it lists Audio Switch twice, and each entry plays over its own connection.
+- To use only Bluetooth, untick **Enabled** next to **This computer** on the settings page. The computer then no longer has Audio Switch (USB) as an output. The settings page still works: it connects again after a few seconds.
+
 ## Sound settings
 
 The settings page changes the sound over the Pico's USB port: an equalizer, and a leveller that makes quiet speech louder and loud effects quieter. It needs Chrome or Edge on a computer.
@@ -121,7 +132,7 @@ The settings page changes the sound over the Pico's USB port: an equalizer, and 
 2. Open **audio-switch.html** on that drive, press **Connect** and choose the Audio Switch (it may be listed as "USB Serial Device"). If another browser opens, use "Open with" and choose Chrome or Edge.
 3. Choose a preset to listen to and adjust it. Changes are heard at once.
 4. For the equalizer, use the five sliders. **Extra filters** adds up to four filters with their own frequency and width, for precise changes. The moving bars show the sound as it plays now, after the equalizer and leveller.
-5. In the **Devices** list, choose which preset each device uses when it connects. The preset buttons only change what you hear now, until a device connects.
+5. In the **Devices** list, choose which preset each device uses when it connects. The preset buttons only change what you hear now, until a device connects or another one plays.
 6. Press **Save** to keep them after a restart. Saving can interrupt the sound briefly.
 
 It starts with these presets:
@@ -133,9 +144,9 @@ It starts with these presets:
 
 You can adjust, rename and remove all of them except Flat. **Add preset** adds your own, up to 10 presets in total: start with Flat, a built-in preset or a copy of the current one. **Defaults** puts a preset's equalizer back to the built-in preset it came from. Devices that use a preset you remove go back to Flat.
 
-Each Bluetooth device remembers its own preset and switches to it when it connects. New devices start with Flat.
+Each Bluetooth device remembers its own preset and switches to it when it connects. New devices start with Flat. The computer on USB has a preset too, and changes to it are heard at once.
 
-The **Devices** list shows all paired devices. There you can name them, turn one down with its Loudness slider, connect or disconnect one, choose the default (preferred) device that the Pico reconnects to, and remove a device, which also unpairs it. Connecting, disconnecting and removing happen at once; press Save to keep the other changes. Names come from the devices themselves when they next connect. Below the list, you can change the Pico's own Bluetooth name (up to 24 characters; empty for "Audio Switch").
+The **Devices** list shows this computer, which has a preset, a loudness and a switch for the sound over USB, and all paired devices. There you can name them, turn one down with its Loudness slider, connect or disconnect one, choose the default (preferred) device that the Pico reconnects to, and remove a device, which also unpairs it. Connecting, disconnecting and removing happen at once; press Save to keep the other changes. Names come from the devices themselves when they next connect. Below the list, you can change the Pico's own Bluetooth name (up to 24 characters; empty for "Audio Switch").
 
 Only one program can use the port at a time. If connecting fails, close other programs that use it.
 
@@ -152,9 +163,10 @@ Only one program can use the port at a time. If connecting fails, close other pr
 |`src/bt/`|Core 1: BTstack A2DP sink and AVRCP (`bt.cpp`), BTstack configuration|
 |`src/audio/`|I2S output: PIO program and DMA-driven BTstack audio sink; equalizer, leveller and limiter (`dsp.*`); frequency bars (`spectrum.*`)|
 |`src/settings.*`|Sound settings and the settings page's commands|
-|`src/usb.cpp`, `src/usb_drive.*`|USB: serial port, and the read-only drive with the settings page|
+|`src/usb.cpp`, `src/usb_drive.*`|USB: serial port, speaker, and the read-only drive with the settings page|
+|`src/usb_audio.*`|Audio from the computer, between the USB stack and the output|
 |`src/device_names.*`|Names of the paired devices|
-|`src/power_ctrl.*`, `src/button.*`, `src/settings.*`, `src/device_names.*`, `src/usb_drive.*`, `src/audio/dsp.*`, `src/audio/spectrum.*`|Pure logic, host-tested|
+|`src/power_ctrl.*`, `src/button.*`, `src/settings.*`, `src/device_names.*`, `src/usb_drive.*`, `src/usb_audio.*`, `src/audio/dsp.*`, `src/audio/spectrum.*`|Pure logic, host-tested|
 |`src/board.h`|Pins and tunables (off delay, silence threshold, default volume, built-in sound presets)|
 |`web/audio-switch.html`|Settings page, built into the firmware|
 |`tests/`|Host unit tests (`sh tests/run_tests.sh` in WSL)|

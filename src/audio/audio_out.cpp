@@ -40,11 +40,12 @@ namespace audio_out
 
         typedef void (*playback_cb_t)(int16_t* buffer, uint16_t num_frames, const btstack_audio_context_t* context);
 
-        // One stereo frame per word: int16_t left, then right.
+        // Left, then right, for the DAC: full scale is 2^31.
         // Both must be in RAM, so never const: the DMA reads them continuously, and a DMA read from flash
         // while BTstack writes a link key to flash (at pairing) stalls the bus and hangs the chip.
-        uint32_t g_buffers[NUM_BUFFERS][FRAMES_PER_BUFFER];
-        uint32_t g_silence[FRAMES_PER_BUFFER] = { };
+        constexpr uint32_t SAMPLES_PER_BUFFER = FRAMES_PER_BUFFER * 2;
+        int32_t g_buffers[NUM_BUFFERS][SAMPLES_PER_BUFFER];
+        int32_t g_silence[SAMPLES_PER_BUFFER] = { };
 
         PIO g_pio = nullptr;
         uint g_sm = 0;
@@ -58,10 +59,12 @@ namespace audio_out
         volatile uint32_t g_filled = 0;
         volatile bool g_streaming = false;
         volatile uint32_t g_underruns = 0;
+        volatile uint32_t g_stalls = 0;
 
         // Fill side (BTstack run loop)
         uint32_t g_fill_index = 0;
-        playback_cb_t g_playback = nullptr;
+        playback_cb_t g_playback_16_bit = nullptr; // One of these, or none
+        playback_t g_playback = nullptr;
         uint8_t g_volume = 127;
         int32_t g_gain_q15 = 32768;        // Of the volume
         float g_loudness = 1;              // Gain of set_loudness()
@@ -92,6 +95,12 @@ namespace audio_out
             if (!dma_channel_get_irq1_status(g_dma))
                 return; // Shared handler: another channel's interrupt
             dma_channel_acknowledge_irq1(g_dma);
+            const uint32_t stalled = 1u << (PIO_FDEBUG_TXSTALL_LSB + g_sm);
+            if (g_pio->fdebug & stalled) // Since the last time
+            {
+                g_pio->fdebug = stalled;
+                g_stalls = g_stalls + 1;
+            }
 
             if (g_playing_buffer) // The buffer that just finished is free again
             {
@@ -105,14 +114,14 @@ namespace audio_out
                 g_filled = 0;
             }
 
-            const uint32_t* next = g_silence;
+            const int32_t* next = g_silence;
             g_playing_buffer = g_filled > 0;
             if (g_playing_buffer)
                 next = g_buffers[g_play_index];
             else if (g_streaming)
                 g_underruns = g_underruns + 1;
 
-            dma_channel_transfer_from_buffer_now(g_dma, next, FRAMES_PER_BUFFER);
+            dma_channel_transfer_from_buffer_now(g_dma, next, SAMPLES_PER_BUFFER);
 
             if (g_streaming)
                 btstack_run_loop_poll_data_sources_from_irq();
@@ -120,8 +129,8 @@ namespace audio_out
 
         void set_sample_rate(uint32_t sample_rate)
         {
-            // Two PIO cycles per bit clock, 32 bit clocks per frame. 16.8 fixed-point divider.
-            const uint32_t divider = clock_get_hz(clk_sys) * 4 / sample_rate;
+            // Two PIO cycles per bit clock, 64 bit clocks per frame. 16.8 fixed-point divider.
+            const uint32_t divider = clock_get_hz(clk_sys) * 2 / sample_rate;
             pio_sm_set_clkdiv_int_frac8(g_pio, g_sm, divider >> 8u, divider & 0xffu);
             g_sample_rate = sample_rate;
         }
@@ -140,23 +149,17 @@ namespace audio_out
 
         // Note when the source's audio, at the current volume, is not silent. Before the equalizer and leveller, whose
         // boost could otherwise keep the speakers on with noise, and without the loudness, which could switch them off.
-        void measure(const int16_t* samples, uint32_t count)
+        void measure(const int32_t* samples, uint32_t count)
         {
             int32_t peak = 0;
             for (uint32_t i = 0; i < count; i++)
                 peak = std::max<int32_t>(peak, std::abs(samples[i]));
 
-            if ((peak * g_gain_q15) >> 15 > g_signal_threshold)
+            if ((dsp::to_16_bit(peak) * g_gain_q15) >> 15 > g_signal_threshold)
                 g_last_signal_ms = to_ms_since_boot(get_absolute_time());
         }
 
-        void apply_volume(int16_t* samples, uint32_t count)
-        {
-            for (uint32_t i = 0; i < count; i++)
-                samples[i] = (int16_t)((samples[i] * g_output_gain_q15) >> 15);
-        }
-
-        void copy_for_capture(const uint32_t* frames)
+        void copy_for_capture(const int32_t* samples)
         {
             static_assert(CAPTURE_STEP == FRAMES_PER_BUFFER);
             if (g_capture.frames == nullptr)
@@ -165,7 +168,9 @@ namespace audio_out
                     return;
                 g_capture_position = 0;
             }
-            memcpy(g_capture.frames + g_capture_position, frames, CAPTURE_STEP * sizeof(*frames));
+            for (size_t i = 0; i < CAPTURE_STEP; i++)
+                g_capture.frames[g_capture_position + i] = (uint16_t)dsp::to_16_bit(samples[2 * i]) |
+                                                           (uint32_t)dsp::to_16_bit(samples[2 * i + 1]) << 16;
             g_capture_position += CAPTURE_STEP;
             if (g_capture_position >= g_capture.count)
             {
@@ -176,19 +181,30 @@ namespace audio_out
 
         void fill_buffers()
         {
-            while (g_streaming && g_playback != nullptr && g_filled < NUM_BUFFERS)
+            while (g_streaming && (g_playback != nullptr || g_playback_16_bit != nullptr) && g_filled < NUM_BUFFERS)
             {
                 #ifdef USE_DEBUG_CONSOLE
                     const uint32_t start_us = time_us_32();
                 #endif
 
-                int16_t* samples = reinterpret_cast<int16_t*>(g_buffers[g_fill_index]);
-                memset(samples, 0, sizeof(g_buffers[0])); // The callback leaves the rest untouched when it runs dry
-                g_playback(samples, FRAMES_PER_BUFFER, nullptr);
-                measure(samples, FRAMES_PER_BUFFER * 2);
+                // The callbacks leave the rest untouched when they run dry
+                int32_t* const samples = g_buffers[g_fill_index];
+                if (g_playback != nullptr)
+                {
+                    memset(samples, 0, sizeof(g_buffers[0]));
+                    g_playback(samples, FRAMES_PER_BUFFER);
+                }
+                else
+                {
+                    static int16_t samples_16_bit[SAMPLES_PER_BUFFER];
+                    memset(samples_16_bit, 0, sizeof(samples_16_bit));
+                    g_playback_16_bit(samples_16_bit, FRAMES_PER_BUFFER, nullptr);
+                    dsp::from_16_bit(samples_16_bit, samples, SAMPLES_PER_BUFFER);
+                }
+                measure(samples, SAMPLES_PER_BUFFER);
                 g_dsp.process(samples, FRAMES_PER_BUFFER);
-                copy_for_capture(g_buffers[g_fill_index]);
-                apply_volume(samples, FRAMES_PER_BUFFER * 2);
+                copy_for_capture(samples);
+                dsp::to_32_bit(samples, SAMPLES_PER_BUFFER, g_output_gain_q15);
 
                 #ifdef USE_DEBUG_CONSOLE
                     const uint32_t fill_us = time_us_32() - start_us;
@@ -210,6 +226,16 @@ namespace audio_out
                 fill_buffers();
         }
 
+        void init_playback(uint32_t sample_rate, playback_cb_t playback_16_bit, playback_t playback)
+        {
+            g_streaming = false;
+            g_playback_16_bit = playback_16_bit;
+            g_playback = playback;
+            if (sample_rate != g_sample_rate)
+                set_sample_rate(sample_rate);
+            g_dsp.set_sample_rate(sample_rate);
+        }
+
         // btstack_audio_sink_t implementation
 
         int sink_init(uint8_t channels, uint32_t sample_rate, playback_cb_t playback)
@@ -218,11 +244,7 @@ namespace audio_out
             if (channels != 2)
                 return -1; // The A2DP sink always decodes to stereo
 
-            g_streaming = false;
-            g_playback = playback;
-            if (sample_rate != g_sample_rate)
-                set_sample_rate(sample_rate);
-            g_dsp.set_sample_rate(sample_rate);
+            init_playback(sample_rate, playback, nullptr);
             return 0;
         }
 
@@ -257,6 +279,7 @@ namespace audio_out
             dbg_print("audio_out: close\n");
             g_streaming = false;
             g_playback = nullptr;
+            g_playback_16_bit = nullptr;
         }
 
         const btstack_audio_sink_t g_sink = {
@@ -297,7 +320,7 @@ namespace audio_out
         channel_config_set_read_increment(&c, true);
         channel_config_set_write_increment(&c, false);
         channel_config_set_dreq(&c, pio_get_dreq(g_pio, g_sm, true));
-        dma_channel_configure(g_dma, &c, &g_pio->txf[g_sm], g_silence, FRAMES_PER_BUFFER, false);
+        dma_channel_configure(g_dma, &c, &g_pio->txf[g_sm], g_silence, SAMPLES_PER_BUFFER, false);
 
         // The handler runs on the core that enables the interrupt: this one, BTstack's
         dma_channel_set_irq1_enabled(g_dma, true);
@@ -311,6 +334,7 @@ namespace audio_out
         sink_set_volume(g_volume);
 
         dma_channel_start(g_dma);
+        g_pio->fdebug = 1u << (PIO_FDEBUG_TXSTALL_LSB + g_sm);
         pio_sm_set_enabled(g_pio, g_sm, true);
 
         dbg_print("audio_out: I2S running (PIO%u SM%u, DMA %d)\n", pio_get_index(g_pio), g_sm, g_dma);
@@ -322,6 +346,12 @@ namespace audio_out
         return &g_sink;
     }
 
+    void init_stream(uint32_t sample_rate, playback_t playback)
+    {
+        dbg_print("audio_out: init stream, %lu Hz\n", (unsigned long)sample_rate);
+        init_playback(sample_rate, nullptr, playback);
+    }
+
     uint32_t last_signal_ms()
     {
         return g_last_signal_ms;
@@ -330,6 +360,11 @@ namespace audio_out
     uint32_t underrun_count()
     {
         return g_underruns;
+    }
+
+    uint32_t stall_count()
+    {
+        return g_stalls;
     }
 
     uint8_t volume()

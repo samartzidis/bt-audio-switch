@@ -54,6 +54,7 @@ target_sources(${target_name} PRIVATE
     src/cpu_load.cpp
     src/settings.cpp
     src/device_names.cpp
+    src/usb_audio.cpp
     src/audio/audio_out.cpp
     src/audio/dsp.cpp
     src/audio/spectrum.cpp
@@ -117,7 +118,7 @@ else()
     pico_enable_stdio_usb(${target_name} 1) # For the settings page
 endif()
 
-# With USB: also a small read-only drive that holds the settings page (src/usb.cpp has the descriptors)
+# With USB: also a small read-only drive that holds the settings page, and a speaker (src/usb.cpp has the descriptors)
 if(NOT (AUDIO_SWITCH_DEBUG AND DEBUG_STDIO STREQUAL "uart"))
     set(settings_page ${CMAKE_CURRENT_LIST_DIR}/web/audio-switch.html)
     target_sources(${target_name} PRIVATE src/usb.cpp src/usb_drive.cpp src/settings_page.S)
@@ -133,6 +134,16 @@ if(NOT (AUDIO_SWITCH_DEBUG AND DEBUG_STDIO STREQUAL "uart"))
         PICO_STDIO_USB_USE_DEFAULT_DESCRIPTORS=0
         CFG_TUD_MSC=1
         CFG_TUD_MSC_EP_BUFSIZE=512
+        CFG_TUD_AUDIO=1
+        CFG_TUD_AUDIO_FUNC_1_DESC_LEN=196 # Checked in usb.cpp
+        CFG_TUD_AUDIO_FUNC_1_N_AS_INT=1
+        CFG_TUD_AUDIO_FUNC_1_CTRL_BUF_SZ=64
+        CFG_TUD_AUDIO_ENABLE_EP_OUT=1
+        CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX=294 # Checked in usb.cpp
+        CFG_TUD_AUDIO_FUNC_1_EP_OUT_SW_BUF_SZ=1176
+        CFG_TUD_AUDIO_ENABLE_FEEDBACK_EP=1
+        # When the USB task finds the serial port in use, it tries again after this. The default, 1 ms, would lose audio
+        PICO_STDIO_USB_TASK_INTERVAL_US=100
     )
 endif()
 

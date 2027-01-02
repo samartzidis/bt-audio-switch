@@ -55,6 +55,17 @@ namespace dsp
     /// peak and a few other frequencies, so it can miss a little. Without the preamp and leveller.
     float highest_gain_db(const preset& p);
 
+    // Samples are int32_t with full scale at 2^26, interleaved left and right: room for 24 bits and more below, and 12 dB
+    // above. They are rounded only once, for the DAC.
+    constexpr int FULL_SCALE_LOG2 = 26;
+
+    void from_16_bit(const int16_t* from, int32_t* to, size_t num_samples);
+    void from_24_bit(const uint8_t* from, int32_t* to, size_t num_samples); // 3 bytes each, lowest first
+    /// Rounded, and limited to full scale
+    int16_t to_16_bit(int32_t sample);
+    /// For the DAC, in place: with a gain of 0..32768 (1), full scale is then 2^31. What is above full scale is cut off.
+    void to_32_bit(int32_t* samples, size_t num_samples, int32_t gain_q15);
+
     class processor
     {
     public:
@@ -63,7 +74,7 @@ namespace dsp
         void set_sample_rate(uint32_t sample_rate);
 
         /// Process interleaved left/right samples in place.
-        void process(int16_t* samples, size_t num_frames);
+        void process(int32_t* samples, size_t num_frames);
 
         /// True while the preset changes nothing: process() returns at once and the audio stays bit-exact.
         bool is_bypassed() const { return bypassed_; }
@@ -116,7 +127,7 @@ namespace dsp
         bool bypassed_ = true;
         size_t configured_bands_ = 0;
 
-        int32_t preamp_ = 0; // Q11
+        int32_t preamp_ = 0; // Q12
         coefficients coefficients_[MAX_BANDS] = { };
         biquad_state states_[2][MAX_BANDS] = { };
         structure structures_[MAX_BANDS] = { };

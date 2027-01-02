@@ -7,7 +7,7 @@
 
 #include "audio/dsp.h"
 
-/// @brief Audio output: 16-bit stereo I2S from a PIO state machine fed by DMA, exposed to BTstack as its
+/// @brief Audio output: 32-bit stereo I2S from a PIO state machine fed by DMA, exposed to BTstack as its
 /// btstack_audio_sink_t. Core 1 only (BTstack's core), except for the capture functions: the DMA interrupt and the
 /// buffer refill run there.
 ///
@@ -22,11 +22,19 @@ namespace audio_out
     /// The sink to pass to btstack_audio_sink_set_instance().
     const btstack_audio_sink_t* sink();
 
+    /// Like the sink's init(), for a source with more than 16 bits: samples as in dsp.h, left and right. The callback
+    /// leaves what it has no audio for untouched, which is silent.
+    typedef void (*playback_t)(int32_t* samples, size_t num_frames);
+    void init_stream(uint32_t sample_rate, playback_t playback);
+
     /// Time (ms since boot) a sample last exceeded the signal threshold; 0 if never.
     uint32_t last_signal_ms();
 
     /// Number of DMA buffers that had to be replaced by silence because no audio was ready.
     uint32_t underrun_count();
+
+    /// Times the next DMA buffer came too late, so that the DAC's clocks stood still for a moment. For measurements.
+    uint32_t stall_count();
 
     /// Current volume, 0..127 (AVRCP absolute volume).
     uint8_t volume();

@@ -117,6 +117,7 @@
   .loudness output { min-width: 46px; font-size: 13px; white-space: nowrap; font-variant-numeric: tabular-nums; }
   td.actions { text-align: right; white-space: nowrap; padding-right: 0; }
   td.actions button { margin-left: 8px; }
+  td.actions label { display: inline-flex; align-items: center; gap: 8px; }
   th.pick { text-align: center; padding-right: 8px; }
   dialog { max-width: 520px; padding: 20px; background: var(--surface); color: inherit; border: 1px solid var(--line); border-radius: 10px; }
   dialog::backdrop { background: rgb(0 0 0 / .45); }
@@ -151,19 +152,20 @@
     <section>
       <h2>Devices</h2>
       <p>Each device switches to its own preset when it connects. When nothing is connected, the Audio Switch connects to the default device by itself, if there is one. If a device is louder than the others, turn it down with Loudness.</p>
+      <p>This computer plays over the USB cable while no Bluetooth device is playing. Choose Audio Switch (USB) as the sound output in the computer's settings. If you don't want that, untick Enabled: the computer then no longer has it as an output over USB.</p>
       <div class="wide"><table>
         <thead><tr><th>Name</th><th class="address">Address</th><th>Preset</th><th>Loudness</th><th class="pick">Default</th><th></th></tr></thead>
         <tbody id="devices"></tbody>
       </table></div>
       <div id="ownname">
-        <label for="btname">Bluetooth name of the Audio Switch</label>
+        <label for="btname">Audio Switch device name</label>
         <input type="text" id="btname" maxlength="24" placeholder="Audio Switch" aria-describedby="btnamehint">
-        <span class="hint" id="btnamehint">What other devices see. Devices that are already paired may show the old name until you pair them again.</span>
+        <span class="hint" id="btnamehint">What other devices see over Bluetooth. Devices that are already paired may show the old name until you pair them again.</span>
       </div>
     </section>
 
     <section>
-      <h2 id="playing">Nothing connected</h2>
+      <h2 id="playing">Nothing playing</h2>
       <dl id="now">
         <div><dt>Volume</dt><dd id="volume"></dd></div>
         <div><dt id="gainlabel"></dt><dd id="leveled"><span id="gain"></span><span id="gainbox" hidden><span id="gaingraph"></span><span id="gainends"><span>louder</span><span>quieter</span></span></span></dd></div>
@@ -246,7 +248,7 @@ const TYPES = ['Off', 'Peak', 'Low shelf', 'High shelf', 'High-pass'];
 
 // ---- Connection: one command at a time, each answered by one line starting with "@" ----
 
-let port = null, writer = null, reader = null, settings = null, selected = 0, source = null, revision = null, connecting = '', closing = false;
+let port = null, writer = null, reader = null, settings = null, selected = 0, source = null, heard = null, revision = null, connecting = '', closing = false;
 const queue = [];          // { key, command, resolve, reject }; a later value for the same key replaces a waiting one
 let waiting = null;        // Resolves the command in progress
 let abandon = null;        // Rejects it, when the connection ends
@@ -311,7 +313,7 @@ async function readLoop(p) {
       } finally { reader.releaseLock(); }
     }
   } catch (e) { /* Unplugged: handled below */ }
-  finally { if (port === p && !closing) await disconnect('The connection to the Audio Switch was lost. The page connects again when it is back.'); }
+  finally { if (port === p && !closing) { await disconnect(switching || 'The connection to the Audio Switch was lost. The page connects again when it is back.'); switching = ''; } }
 }
 
 async function connect(p) {
@@ -399,6 +401,7 @@ async function reload() {
   if (!settings.min_loudness) throw Object.assign(new Error(), { name: 'Firmware' });
   const status = await send('@status');
   source = status.source || null;
+  heard = heardSource(status);
   connecting = status.connecting;
   revision = status.devices;
   selected = status.preset;
@@ -413,7 +416,7 @@ async function poll() {
       const status = await send('@status', 'status');
       if (!port) return;
       if (connecting !== attempt || selected !== shown) continue; // Something was pressed meanwhile: this is from before
-      const changed = (status.source || null) !== source || (status.preset !== selected && !queue.length);
+      const changed = (status.source || null) !== source || heardSource(status) !== heard || (status.preset !== selected && !queue.length);
       connecting = status.connecting;
       if (attempt && !connecting && status.source !== attempt)
         showMessage(`${deviceName(attempt)} did not connect. Check that it is switched on, near enough and still paired with the Audio Switch.`);
@@ -492,10 +495,17 @@ function drawSpectrum(mine) {
 
 const db = tenths => (tenths > 0 ? '+' : tenths < 0 ? '\u2212' : '') + (Math.abs(tenths) / 10).toFixed(1) + ' dB';
 const hz = f => f >= 1000 ? (f / 1000).toLocaleString('en', { maximumFractionDigits: 2 }) + ' kHz' : f + ' Hz';
-const deviceName = address => { const d = settings.devices.find(d => d.address === address); return d?.label || d?.name || address; };
+const COMPUTER = '00:00:00:00:00:00'; // This one, which plays over USB: always in the list
+const heardSource = status => status.usb ? COMPUTER : status.source || null; // Its preset is in use
+const deviceName = (address, startsSentence) => {
+  if (address === COMPUTER) return startsSentence ? 'This computer' : 'this computer';
+  const d = settings.devices.find(d => d.address === address);
+  return d?.label || d?.name || address;
+};
 
 function showStatus(s) {
-  $('playing').textContent = s.source ? `${s.playing ? 'Playing from' : 'Connected to'} ${deviceName(s.source)}` : 'No device connected';
+  $('playing').textContent = s.playing ? `Playing from ${deviceName(s.usb ? COMPUTER : s.source)}`
+    : s.source ? `Connected to ${deviceName(s.source)}` : 'Nothing playing';
   $('volume').textContent = Math.round(s.volume / 127 * 100) + '%';
   $('gain').textContent = s.playing && settings.presets[s.preset]?.leveller[0] ? db(s.gain) : 'Off';
   showGainGraph(s);
@@ -538,14 +548,14 @@ function showAll() {
     input.onchange = () => { selected = i; showAll(); change('@use ' + i, 'use'); }; // Only what is heard now: each device keeps its own
     return el('label', {}, input, p.name);
   }));
-  const own = settings.devices.find(d => d.address === source)?.preset ?? settings.default;
-  $('presethint').textContent = !source ? 'You can adjust this preset now, and hear it when a device is connected.'
-    : own === selected ? `${deviceName(source)} uses this preset.`
-    : `${deviceName(source)} goes back to ${settings.presets[own].name} the next time it connects.`;
-  $('usefor').hidden = !source || own === selected;
-  $('usefor').textContent = `Use for ${source ? deviceName(source) : ''}`;
+  const own = settings.devices.find(d => d.address === heard)?.preset ?? settings.default;
+  $('presethint').textContent = !heard ? 'You can adjust this preset now, and hear it when something plays.'
+    : own === selected ? `${deviceName(heard, true)} uses this preset.`
+    : `${deviceName(heard, true)} goes back to ${settings.presets[own].name} ${heard === COMPUTER ? 'after another device has played' : 'the next time it connects'}.`;
+  $('usefor').hidden = !heard || own === selected;
+  $('usefor').textContent = `Use for ${heard ? deviceName(heard) : ''}`;
   $('usefor').title = `Makes ${preset.name} the preset of this device, as in the Devices list`;
-  $('usefor').onclick = () => change(`@source ${source} ${selected}`).then(reload).then(() => $('presets').querySelector(':checked')?.focus(), () => {});
+  $('usefor').onclick = () => change(`@source ${heard} ${selected}`).then(reload).then(() => $('presets').querySelector(':checked')?.focus(), () => {});
   $('eqtitle').textContent = 'Equalizer: ' + preset.name;
   $('rename').hidden = $('removepreset').hidden = $('factory').hidden = !editable;
   $('factory').title = `Puts the name back to ${preset.first_name} and the sliders to ${preset.built_in ? 'the built-in ' + settings.built_in[preset.built_in] : '0'}, and switches the extra filters off`;
@@ -614,7 +624,7 @@ $('add').onclick = () => {
 };
 
 $('removepreset').onclick = () => {
-  const users = settings.devices.filter(d => d.preset === selected && (d.paired || d.label)).map(d => deviceName(d.address));
+  const users = settings.devices.filter(d => d.preset === selected && (d.paired || d.label || d.address === COMPUTER)).map(d => deviceName(d.address));
   if (settings.default === selected) users.push('new devices');
   const list = users.length > 1 ? users.slice(0, -1).join(', ') + ' and ' + users.at(-1) : users[0];
   askRemove(settings.presets[selected].name, (list ? `It is used for ${list}, which will use Flat instead. ` : '') + 'Until you press Save, Undo all brings it back.',
@@ -730,6 +740,7 @@ function presetSelect(value, label, onChange) {
   return s;
 }
 
+let switching = ''; // Why the connection is about to be lost
 let devicesSkipped = false; // The list changed while a loudness slider was being dragged
 
 function loudnessSlider(d, shown) {
@@ -750,6 +761,22 @@ function showDevices() {
   if (devicesSkipped) return;
   const rows = settings.devices.map(d => {
     const shown = deviceName(d.address);
+    const preset = el('td', {}, presetSelect(d.preset, 'Preset for ' + shown, v => change(`@source ${d.address} ${v}`).then(reload).catch(() => {})));
+    const loudness = el('td', {}, loudnessSlider(d, shown));
+    if (d.address === COMPUTER) {
+      const on = el('input', { type: 'checkbox', checked: settings.computer });
+      on.onchange = () => {
+        on.disabled = true;
+        switching = `Switching the sound over USB ${on.checked ? 'on' : 'off'}. The page connects again in a few seconds.`; // USB starts again
+        send('@computer ' + +on.checked).then(() => showMessage(switching), () => {
+          switching = '';
+          if (port) { showMessage('That change was not accepted.'); reload().catch(() => {}); }
+        });
+      };
+      if (!settings.computer) for (const control of [...preset.children, ...loudness.querySelectorAll('input')]) control.disabled = true;
+      return el('tr', {}, el('td', { textContent: 'This computer' }), el('td', { className: 'address', textContent: 'USB' }), preset, loudness, el('td'),
+        el('td', { className: 'actions' }, el('label', {}, on, 'Enabled')));
+    }
     const name = el('input', { type: 'text', value: d.label, placeholder: d.name || 'Give it a name', maxLength: 15 });
     name.setAttribute('aria-label', `Name of ${shown}${d.address === source ? ', connected' : ''}`);
     name.onchange = () => { d.label = name.value.replace(/[^ !#-\[\]-~]/g, ''); name.value = d.label; change(`@label ${d.address} ${d.label}`).then(showAll); };
@@ -770,8 +797,7 @@ function showDevices() {
     remove.setAttribute('aria-label', 'Remove ' + shown);
     remove.onclick = () => askRemoveDevice(d, shown);
     return el('tr', { className: d.address === source ? 'connected' : '' }, el('td', {}, name, tags), el('td', { className: 'address', textContent: d.address }),
-      el('td', {}, presetSelect(d.preset, 'Preset for ' + shown, v => change(`@source ${d.address} ${v}`).then(reload).catch(() => {}))),
-      el('td', {}, loudnessSlider(d, shown)), el('td', { className: 'pick' }, pick), el('td', { className: 'actions' }, link, remove));
+      preset, loudness, el('td', { className: 'pick' }, pick), el('td', { className: 'actions' }, link, remove));
   });
   rows.push(el('tr', {}, el('td', { textContent: 'New devices' }), el('td', { className: 'address' }),
     el('td', {}, presetSelect(settings.default, 'Preset for new devices', v => change('@default ' + v).then(reload).catch(() => {}))), el('td'), el('td'), el('td')));

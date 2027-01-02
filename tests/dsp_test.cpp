@@ -66,10 +66,19 @@ static void append(audio& a, const audio& b)
 }
 
 /// Process in the firmware's buffer size
-static audio run(dsp::processor& p, audio a)
+static std::vector<int32_t> run(dsp::processor& p, std::vector<int32_t> a)
 {
     for (size_t frame = 0; frame < a.size() / 2; frame += 256)
         p.process(&a[2 * frame], std::min<size_t>(256, a.size() / 2 - frame));
+    return a;
+}
+
+static audio run(dsp::processor& p, audio a)
+{
+    std::vector<int32_t> samples(a.size());
+    dsp::from_16_bit(a.data(), samples.data(), a.size());
+    samples = run(p, samples);
+    std::transform(samples.begin(), samples.end(), a.begin(), dsp::to_16_bit);
     return a;
 }
 
@@ -390,8 +399,81 @@ static void test_gain_changes_are_smooth()
     CHECK(largest <= tone_step * 1.2 + 2);
 }
 
+static void test_formats()
+{
+    const int16_t in[] = { 0, 1, -1, 12345, -12345, 32767, -32768 };
+    int32_t samples[7];
+    dsp::from_16_bit(in, samples, 7);
+    CHECK(samples[1] == 2048 && samples[6] == -(1 << dsp::FULL_SCALE_LOG2));
+    for (int i = 0; i < 7; i++)
+        CHECK(dsp::to_16_bit(samples[i]) == in[i]);
+    dsp::to_32_bit(samples, 7, 32768);
+    for (int i = 0; i < 7; i++) // Exact at full volume
+        CHECK(samples[i] == in[i] * 65536);
+
+    const uint8_t bytes[] = { 0, 0, 0, 1, 0, 0, 0xff, 0xff, 0xff, 0x56, 0x34, 0x12, 0xff, 0xff, 0x7f, 0, 0, 0x80 };
+    const int32_t values[] = { 0, 1, -1, 0x123456, 0x7fffff, -0x800000 };
+    dsp::from_24_bit(bytes, samples, 6);
+    for (int i = 0; i < 6; i++)
+        CHECK(samples[i] == values[i] * 8);
+    dsp::to_32_bit(samples, 6, 32768);
+    for (int i = 0; i < 6; i++)
+        CHECK(samples[i] == values[i] * 256);
+
+    // Above full scale it is cut off, and doesn't wrap. At volume 0 it is silent
+    int32_t loud[] = { 1 << 26, (1 << 28) - 4096, INT32_MAX, -(1 << 26) - 1, INT32_MIN };
+    CHECK(dsp::to_16_bit(loud[0]) == 32767 && dsp::to_16_bit(loud[1]) == 32767 && dsp::to_16_bit(loud[3]) == -32768 && dsp::to_16_bit(loud[4]) == -32768);
+    dsp::to_32_bit(loud, 5, 32768);
+    CHECK(loud[0] > INT32_MAX - 100 && loud[1] == loud[0] && loud[2] == loud[0] && loud[3] == INT32_MIN && loud[4] == INT32_MIN);
+    dsp::to_32_bit(loud, 5, 0);
+    CHECK(std::all_of(std::begin(loud), std::end(loud), [](int32_t s) { return s == 0; }));
+}
+
+// What is left besides the tone, in dB below full scale, after the sound processing and the volume
+static double noise_floor_db(const dsp::preset* preset, int32_t gain_q15)
+{
+    constexpr double FREQUENCY = 441; // 100 samples
+    const double in_peak = (1 << 26) * std::pow(10.0, -40 / 20.0);
+    std::vector<int32_t> a;
+    for (int i = 0; i < RATE; i++)
+        a.insert(a.end(), 2, (int32_t)std::lround(in_peak / 8 * std::sin(2 * PI * FREQUENCY * i / RATE)) * 8); // 24 bit
+    dsp::processor p;
+    if (preset != nullptr)
+        p.set_preset(*preset);
+    a = run(p, a);
+    dsp::to_32_bit(a.data(), a.size(), gain_q15);
+
+    const int first = RATE / 2, count = 22000; // Whole periods
+    std::complex<double> tone = 0;
+    double mean = 0, energy = 0;
+    for (int i = first; i < first + count; i++)
+    {
+        tone += (double)a[2 * i] * std::polar(1.0, -2 * PI * FREQUENCY * i / RATE) * 2.0 / (double)count;
+        mean += a[2 * i] / (double)count;
+    }
+    for (int i = first; i < first + count; i++)
+        energy += std::pow(a[2 * i] - mean - std::real(tone * std::polar(1.0, 2 * PI * FREQUENCY * i / RATE)), 2);
+    CHECK_NEAR(20 * std::log10(std::abs(tone) / 2147483648.0), -40 + 20 * std::log10(gain_q15 / 32768.0) + (preset != nullptr ? 6 : 0), 0.1);
+    return 10 * std::log10(energy / count / (2147483648.0 * 2147483648.0 / 2));
+}
+
+static void test_quiet_sound_keeps_its_detail()
+{
+    // 16 bits alone would leave -98 dB
+    const dsp::preset peak = eq({ { dsp::band_type::peak, 441, 6, 1 } });
+    for (const int32_t gain : { 32768, 8192, 2048, 328 }) // Down to -40 dB
+    {
+        const double untouched = noise_floor_db(nullptr, gain), equalized = noise_floor_db(&peak, gain);
+        std::printf("dsp: noise at %.0f dB volume: %.0f dB, with equalizer %.0f dB\n", 20 * std::log10(gain / 32768.0), untouched, equalized);
+        CHECK(untouched < -140);
+        CHECK(equalized < -120);
+    }
+}
+
 int main()
 {
+    test_formats();
+    test_quiet_sound_keeps_its_detail();
     test_bypass_is_bit_exact();
     test_eq_response();
     test_eq_is_clean();

@@ -145,6 +145,17 @@ namespace settings
             return nullptr;
         }
 
+        bool is_computer(const uint8_t* address)
+        {
+            return memcmp(address, COMPUTER, sizeof(COMPUTER)) == 0;
+        }
+
+        // The source whose preset is in use, or nullptr
+        const uint8_t* heard_source(const live_status& status)
+        {
+            return status.usb ? COMPUTER : status.source;
+        }
+
         bool is_name(const char* name, size_t size)
         {
             const char* const end = static_cast<const char*>(memchr(name, '\0', size));
@@ -389,7 +400,7 @@ namespace settings
         w.add("],\"slider_filters\":[");
         for (size_t i = 0; i < NUM_SLIDERS; i++)
             w.add("%s[%d,%d,%d]", i == 0 ? "" : ",", (int)SLIDERS[i].type + 1, SLIDERS[i].frequency_hz, SLIDERS[i].q);
-        w.add("],\"min_loudness\":%d,\"max_presets\":%u,\"built_in\":[", MIN_LOUDNESS, (unsigned)MAX_PRESETS);
+        w.add("],\"min_loudness\":%d,\"max_presets\":%u,\"computer\":%s,\"built_in\":[", MIN_LOUDNESS, (unsigned)MAX_PRESETS, computer_on_ ? "true" : "false");
         for (size_t i = 0; i < NUM_BUILT_IN; i++)
             w.add("%s\"%s\"", i == 0 ? "" : ",", factory_[i].name);
         w.add("],\"presets\":[");
@@ -412,7 +423,7 @@ namespace settings
                 w.add("%s%d", j == 0 ? "" : ",", p.sliders[j]);
             w.add("]}");
         }
-        // Paired devices, then others that still have a preset or label
+        // The computer, paired devices, then others that still have a preset or label
         w.add("],\"devices\":[");
         bool first = true;
         const auto add = [&](const uint8_t* address, const source* s, const device* paired) {
@@ -425,10 +436,11 @@ namespace settings
                   paired != nullptr ? "true" : "false", preferred ? "true" : "false");
             first = false;
         };
+        add(COMPUTER, const_cast<store*>(this)->find(COMPUTER), nullptr);
         for (size_t i = 0; i < status.num_devices; i++)
             add(status.devices[i].address, const_cast<store*>(this)->find(status.devices[i].address), &status.devices[i]);
         for (const source& s : current_.sources)
-            if (s.used && find_paired(status, s.address) == nullptr)
+            if (s.used && !is_computer(s.address) && find_paired(status, s.address) == nullptr)
                 add(s.address, &s, nullptr);
         w.add("]}");
         return w.used();
@@ -469,9 +481,9 @@ namespace settings
                 w.add("\",\"connecting\":\"");
                 if (status.connecting != nullptr)
                     w.add_address(status.connecting);
-                w.add("\",\"playing\":%s,\"volume\":%u,\"gain\":%d,\"load\":%d,\"preset\":%u,\"devices\":%u,\"dirty\":%s}",
-                      status.playing ? "true" : "false", status.volume, status.gain, status.load,
-                      (unsigned)active_preset(status.source), status.devices_revision, is_dirty() ? "true" : "false");
+                w.add("\",\"playing\":%s,\"usb\":%s,\"volume\":%u,\"gain\":%d,\"load\":%d,\"preset\":%u,\"devices\":%u,\"dirty\":%s}",
+                      status.playing ? "true" : "false", status.usb ? "true" : "false", status.volume, status.gain, status.load,
+                      (unsigned)active_preset(heard_source(status)), status.devices_revision, is_dirty() ? "true" : "false");
                 return r;
             }
         }
@@ -486,7 +498,7 @@ namespace settings
             ok = p.number(&index, ANY_PRESET) && p.at_end();
             if (ok)
             {
-                keep_active(status.source);
+                keep_active(heard_source(status));
                 set_preset_for(nullptr, (size_t)index);
             }
         }
@@ -495,7 +507,10 @@ namespace settings
             ok = p.address(address) && p.number(&index, ANY_PRESET) && p.at_end();
             if (ok)
             {
-                keep_active(status.source);
+                if (status.usb && is_computer(address)) // It doesn't connect, so there is no better moment to change
+                    for_now_ = -1;
+                else
+                    keep_active(heard_source(status));
                 set_preset_for(address, (size_t)index);
             }
         }
@@ -564,6 +579,13 @@ namespace settings
             ok = p.at_end() && status.source != nullptr;
             if (ok)
                 r.action = result::disconnect;
+        }
+        else if (p.word("computer"))
+        {
+            long on;
+            ok = p.number(&on, { 0, 1 }) && p.at_end();
+            if (ok)
+                computer_on_ = on != 0;
         }
         else if (p.word("bluetooth"))
         {

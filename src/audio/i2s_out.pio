@@ -1,13 +1,11 @@
 ;
-; I2S output, 16-bit stereo, for DACs that make their own master clock (PCM5102A with SCK tied to GND).
+; I2S output, 32-bit stereo, for DACs that make their own master clock (PCM5102A with SCK tied to GND).
 ;
 ; Side-set pins: bit 0 = BCLK, bit 1 = LRCLK, so LRCLK must be the pin after BCLK.
-; Each FIFO word is one stereo frame, shifted out MSB first: the high half while LRCLK is high (right channel),
-; then the low half while LRCLK is low (left channel). That is how an int16_t [left, right] pair sits in
-; memory as one little-endian 32-bit word. The last bit of each word goes out on the first clock after
-; LRCLK changes: the one-bit delay of standard I2S.
+; Each FIFO word is one sample, shifted out MSB first: left while LRCLK is low, then right while it is high. The last
+; bit of each word goes out on the first clock after LRCLK changes: the one-bit delay of standard I2S.
 ;
-; Two PIO cycles per BCLK and 32 BCLK per frame: run the state machine at 64 x the sample rate.
+; Two PIO cycles per BCLK and 64 BCLK per frame: run the state machine at 128 x the sample rate.
 ; Same structure as audio_i2s.pio in pico-extras.
 ;
 
@@ -16,18 +14,18 @@
 
                     ;        /--- LRCLK
                     ;        |/-- BCLK
-bitloop1:           ;        ||
-    out pins, 1       side 0b10
-    jmp x-- bitloop1  side 0b11
-    out pins, 1       side 0b00
-    set x, 14         side 0b01
-
-bitloop0:
+bitloop0:           ;        ||
     out pins, 1       side 0b00
     jmp x-- bitloop0  side 0b01
     out pins, 1       side 0b10
+    set x, 30         side 0b11
+
+bitloop1:
+    out pins, 1       side 0b10
+    jmp x-- bitloop1  side 0b11
+    out pins, 1       side 0b00
 public entry_point:
-    set x, 14         side 0b11
+    set x, 30         side 0b01
 
 % c-sdk {
 
@@ -38,7 +36,7 @@ static inline void i2s_out_program_init(PIO pio, uint sm, uint offset, uint data
     sm_config_set_out_pins(&c, data_pin, 1);
     sm_config_set_sideset_pins(&c, clock_pin_base);
     sm_config_set_out_shift(&c, false, true, 32); // shift left (MSB first), autopull every 32 bits
-    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX); // 8-word TX FIFO: more slack between DMA transfers
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX); // 8-word TX FIFO, 4 frames: more slack between DMA transfers
 
     pio_sm_init(pio, sm, offset, &c);
 

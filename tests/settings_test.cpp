@@ -327,6 +327,7 @@ static void test_paired_devices()
     send(s, "@label 40:D1:33:0C:36:AD PC");
     send(s, "@source 01:02:03:04:05:06 2");
     CHECK(contains(send(s, "@get", status), "\"devices\":["
+        "{\"address\":\"00:00:00:00:00:00\",\"preset\":3,\"loudness\":0,\"label\":\"\",\"name\":\"\",\"paired\":false,\"preferred\":false},"
         "{\"address\":\"40:D1:33:0C:36:AD\",\"preset\":1,\"loudness\":0,\"label\":\"PC\",\"name\":\"WORKPC\",\"paired\":true,\"preferred\":false},"
         "{\"address\":\"AC:41:6A:FA:89:03\",\"preset\":3,\"loudness\":0,\"label\":\"\",\"name\":\"\",\"paired\":true,\"preferred\":true},"
         "{\"address\":\"01:02:03:04:05:06\",\"preset\":2,\"loudness\":0,\"label\":\"\",\"name\":\"\",\"paired\":false,\"preferred\":false}]"));
@@ -462,10 +463,56 @@ static void test_loudness()
     CHECK(s.loudness(ECHO) == 0 && s.loudness(first) == -1 && s.loudness(last) == -16);
 }
 
+// The computer that plays over USB: in the list like a device, but it can't be connected, preferred or unpaired
+static void test_computer()
+{
+    settings::store s(SOUND_PRESETS);
+    const std::string ROW = "\"devices\":[{\"address\":\"00:00:00:00:00:00\",\"preset\":";
+    settings::live_status computer = NOBODY;
+    computer.usb = true;
+    settings::live_status both = PC_PLAYING; // A source is connected, but the computer is heard
+    both.usb = true;
+    CHECK(contains(send(s, "@get"), ROW + "0,\"loudness\":0,\"label\":\"\",\"name\":\"\",\"paired\":false,\"preferred\":false}]"));
+
+    CHECK(ok(send(s, "@source 00:00:00:00:00:00 1")) && ok(send(s, "@source 40:D1:33:0C:36:AD 2")) && ok(send(s, "@loudness 00:00:00:00:00:00 -6")));
+    CHECK(s.preset_for(settings::COMPUTER) == 1 && s.loudness(settings::COMPUTER) == -6 && s.loudness(PC) == 0);
+    const std::string list = send(s, "@get"); // Once, and first
+    CHECK(contains(list, ROW + "1,\"loudness\":-6,") && list.find("00:00:00:00:00:00") == list.rfind("00:00:00:00:00:00"));
+    CHECK(contains(send(s, "@status", computer), "\"usb\":true,") && contains(send(s, "@status", computer), "\"preset\":1,"));
+    CHECK(contains(send(s, "@status", both), "\"source\":\"40:D1:33:0C:36:AD\"") && contains(send(s, "@status", both), "\"preset\":1,"));
+    CHECK(contains(send(s, "@status", PC_PLAYING), "\"preset\":2,"));
+
+    // Another preset for it is heard at once, also after @use; for the source that is only connected, later
+    CHECK(ok(send(s, "@use 0", both)) && contains(send(s, "@status", both), "\"preset\":0,"));
+    CHECK(ok(send(s, "@source 40:D1:33:0C:36:AD 3", both)) && contains(send(s, "@status", both), "\"preset\":0,"));
+    CHECK(ok(send(s, "@source 00:00:00:00:00:00 3", both)) && g_result.sound_changed && contains(send(s, "@status", both), "\"preset\":3,"));
+    CHECK(ok(send(s, "@source 00:00:00:00:00:00 1", PC_PLAYING)) && contains(send(s, "@status", PC_PLAYING), "\"preset\":3,"));
+    s.source_connected();
+
+    // Saved and loaded like the others
+    CHECK(ok(send(s, "@save")) && g_result.save);
+    settings::store restarted(SOUND_PRESETS);
+    CHECK(restarted.load(&s.saved(), sizeof(settings::data)) && restarted.load_loudness(&s.saved_loudness(), sizeof(settings::loudness_data)));
+    CHECK(restarted.preset_for(settings::COMPUTER) == 1 && restarted.loudness(settings::COMPUTER) == -6);
+
+    CHECK(!ok(send(s, "@connect 00:00:00:00:00:00", computer)) && !ok(send(s, "@prefer 00:00:00:00:00:00", computer)));
+    CHECK(!ok(send(s, "@disconnect", computer)) && g_result.action == settings::result::none);
+    // Switched off and on: at once, so it isn't something to save or undo
+    CHECK(s.is_computer_on() && ok(send(s, "@computer 0")) && !s.is_computer_on() && !s.is_dirty() && !g_result.save);
+    CHECK(contains(send(s, "@get"), "\"computer\":false,") && ok(send(s, "@undo")) && !s.is_computer_on());
+    CHECK(!ok(send(s, "@computer")) && !ok(send(s, "@computer 2")) && !ok(send(s, "@computer 1 1")) && !s.is_computer_on());
+    CHECK(s.preset_for(settings::COMPUTER) == 1 && ok(send(s, "@computer 1")) && s.is_computer_on());
+    s.load_computer(false);
+    CHECK(!s.is_computer_on());
+
+    CHECK(ok(send(s, "@forget 00:00:00:00:00:00", computer)) && g_result.action == settings::result::none);
+    CHECK(contains(send(s, "@get"), ROW + "0,\"loudness\":0,"));
+}
+
 static void test_replies()
 {
     settings::store s(SOUND_PRESETS);
-    CHECK(send(s, "@status", PC_PLAYING) == "@{\"t\":\"status\",\"version\":\"1.0\",\"source\":\"40:D1:33:0C:36:AD\",\"connecting\":\"\",\"playing\":true,"
+    CHECK(send(s, "@status", PC_PLAYING) == "@{\"t\":\"status\",\"version\":\"1.0\",\"source\":\"40:D1:33:0C:36:AD\",\"connecting\":\"\",\"playing\":true,\"usb\":false,"
                                             "\"volume\":100,\"gain\":-33,\"load\":62,\"preset\":0,\"devices\":0,\"dirty\":false}");
     CHECK(contains(send(s, "@status"), "\"source\":\"\""));
 
@@ -474,7 +521,7 @@ static void test_replies()
     CHECK(contains(send(s, "@get"), "\"leveller\":[1,-300,20,50,-600,10,500],\"leveller_defaults\":[1,-350,50,120,-650,5,300]"));
 
     CHECK(contains(send(s, "@get"), "\"sliders\":[60,250,1000,3000,10000],\"slider_filters\":[[2,110,70],[1,250,70],[1,1000,70],[1,3000,70],[3,7000,70]],"));
-    CHECK(contains(send(s, "@get"), "\"min_loudness\":-24,\"max_presets\":10,\"built_in\":[\"Flat\",\"Dialogue\",\"Night\",\"Music\"],\"presets\":[{\"name\":\"Flat\""));
+    CHECK(contains(send(s, "@get"), "\"min_loudness\":-24,\"max_presets\":10,\"computer\":true,\"built_in\":[\"Flat\",\"Dialogue\",\"Night\",\"Music\"],\"presets\":[{\"name\":\"Flat\""));
     CHECK(contains(send(s, "@get"), "{\"name\":\"Night\",\"first_name\":\"Night\",\"built_in\":2,"));
 
     // The longest possible reply fits
@@ -524,6 +571,7 @@ int main()
     test_paired_devices();
     test_bluetooth_name();
     test_loudness();
+    test_computer();
     test_replies();
 
     std::printf("settings: %d checks, %d failures\n", g_checks, g_failures);
